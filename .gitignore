@@ -1,0 +1,12 @@
+# OS & Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Extension packaging artifacts
+*.zip
+*.crx
+*.pem
+node_modules/

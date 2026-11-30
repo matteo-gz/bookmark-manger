@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>书签栏管家 Pro - 全屏书签管理</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/icon32.png" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶部全局工具栏 -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <img src="icons/icon32.png" alt="Logo" class="brand-logo" width="28" height="28" />
+        <div class="brand-text">
+          <h1 class="brand-title">书签栏管家 <span class="brand-badge">Pro</span></h1>
+          <span id="global-stats" class="brand-stats">加载书签中...</span>
+        </div>
+        <button
+          type="button"
+          id="btn-idb-status"
+          class="idb-pill"
+          title="点击立即重新同步构建 IndexedDB 搜索索引（可在 DevTools -> Application -> IndexedDB 查看 BookmarkManagerProDB）"
+        >
+          <span class="idb-dot"></span>
+          <span id="idb-status-text">IndexedDB 初始化中...</span>
+        </button>
+        <div id="demo-banner" class="demo-pill hidden" title="当前在非扩展环境下打开，使用本地模拟数据；在 Chrome 扩展中加载后将自动实时同步真实书签栏">
+          <span>本地演示模式</span>
+          <button type="button" id="btn-reset-demo" class="demo-reset-btn">重置示例</button>
+        </div>
+      </div>
+
+      <!-- 极速搜索与多维筛选栏 -->
+      <div class="topbar-search-group">
+        <div class="search-box">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input
+            type="text"
+            id="search-input"
+            placeholder="IndexedDB 检索：支持空格多词组合或点击下方高频分词... (/ 或 Ctrl+K)"
+            autocomplete="off"
+          />
+          <button type="button" id="btn-clear-search" class="search-clear hidden" title="清空搜索">×</button>
+          <div id="search-suggest-dropdown" class="search-suggest-dropdown hidden"></div>
+        </div>
+
+        <select id="filter-time" class="topbar-select" title="按添加时间筛选">
+          <option value="all">全部时间</option>
+          <option value="1">今天添加</option>
+          <option value="7">最近 7 天</option>
+          <option value="30">最近 30 天</option>
+          <option value="90">最近 90 天</option>
+          <option value="older">90 天以前</option>
+        </select>
+
+        <select id="filter-type" class="topbar-select" title="按节点类型筛选">
+          <option value="all">全部类型</option>
+          <option value="bookmarks">仅看书签</option>
+          <option value="folders">仅看文件夹</option>
+        </select>
+      </div>
+
+      <!-- 右侧高频操作区 -->
+      <div class="topbar-actions">
+        <button type="button" id="btn-new-bookmark" class="btn btn-primary">
+          <span>+ 新建书签</span>
+        </button>
+        <button type="button" id="btn-new-folder" class="btn btn-secondary">
+          <span>+ 新建文件夹</span>
+        </button>
+        <button type="button" id="btn-domain-organize" class="btn btn-accent" title="按网站域名自动建文件夹归类">
+          <span>按域名归类</span>
+        </button>
+        <button type="button" id="btn-semantic-cluster" class="btn btn-purple" title="突破域名限制，按语义空间向量相似度自动聚合成主题文件夹">
+          <span>按语义建组</span>
+        </button>
+        <button type="button" id="btn-backup" class="btn btn-secondary" title="导出 JSON/HTML 备份或导入恢复">
+          <span>备份与恢复</span>
+        </button>
+        <button type="button" id="btn-toggle-rail" class="btn btn-icon active" title="显示/隐藏右侧域名透视栏">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+            <line x1="15" y1="3" x2="15" y2="21"></line>
+          </svg>
+        </button>
+        <button type="button" id="btn-toggle-theme" class="btn btn-icon" title="切换深色/浅色外观">
+          <svg id="icon-theme" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 三栏大屏工作区 -->
+    <div class="workspace" id="workspace">
+      <!-- 左栏：智能视图 + 树状目录导航（支持直接拖拽投放） -->
+      <aside class="sidebar-left">
+        <div class="sidebar-section">
+          <div class="sidebar-heading">智能筛选视图</div>
+          <nav id="smart-views" class="nav-list">
+            <button type="button" class="nav-item active" data-smart="bar">
+              <span class="nav-icon">📌</span>
+              <span class="nav-label">书签栏根目录</span>
+              <span class="nav-count" id="count-bar">0</span>
+            </button>
+            <button type="button" class="nav-item" data-smart="all">
+              <span class="nav-icon">🗂️</span>
+              <span class="nav-label">全部书签汇总</span>
+              <span class="nav-count" id="count-all">0</span>
+            </button>
+            <button type="button" class="nav-item" data-smart="recent">
+              <span class="nav-icon">🕒</span>
+              <span class="nav-label">最近添加</span>
+              <span class="nav-count" id="count-recent">0</span>
+            </button>
+            <button type="button" class="nav-item" data-smart="duplicates">
+              <span class="nav-icon">🔁</span>
+              <span class="nav-label">重复网址检查</span>
+              <span class="nav-count" id="count-duplicates">0</span>
+            </button>
+            <button type="button" class="nav-item" data-smart="semantic-map">
+              <span class="nav-icon">🌌</span>
+              <span class="nav-label">2D 语义空间星图</span>
+              <span class="nav-count" id="count-semantic-edges">0</span>
+            </button>
+            <button type="button" class="nav-item" data-smart="semantic-3d">
+              <span class="nav-icon">🪐</span>
+              <span class="nav-label">3D 语义空间星系</span>
+              <span class="nav-count" id="count-semantic-3d">3D</span>
+            </button>
+          </nav>
+        </div>
+
+        <div class="sidebar-divider"></div>
+
+        <div class="sidebar-section sidebar-tree-section">
+          <div class="sidebar-heading-row">
+            <span class="sidebar-heading">目录结构树 (可拖入)</span>
+            <button type="button" id="btn-expand-collapse-all" class="link-btn" title="全部展开或收起">收起全部</button>
+          </div>
+          <div id="folder-tree" class="folder-tree" role="tree"></div>
+        </div>
+      </aside>
+
+      <!-- 中栏：多列卡片/列表主工作区 -->
+      <main class="main-stage">
+        <!-- 路径面包屑与视图控制栏 -->
+        <div class="stage-header">
+          <div class="stage-header-left">
+            <label class="select-all-wrap" title="全选/取消全选当前视图项">
+              <input type="checkbox" id="checkbox-select-all" />
+              <span>全选</span>
+            </label>
+            <div id="breadcrumbs" class="breadcrumbs"></div>
+          </div>
+
+          <div class="stage-header-right">
+            <div id="active-segment-chips" class="active-chips-row"></div>
+            <div id="active-domain-chip" class="active-filter-chip hidden">
+              <span id="active-domain-label"></span>
+              <button type="button" id="btn-clear-domain" title="清除域名筛选">×</button>
+            </div>
+
+            <select id="sort-select" class="stage-select" title="排序方式">
+              <option value="index">默认顺序 (原序拖拽 / 搜索相关度)</option>
+              <option value="date-desc">添加时间：最新优先</option>
+              <option value="date-asc">添加时间：最早优先</option>
+              <option value="title-asc">名称：A → Z</option>
+              <option value="domain-asc">按网站域名聚合</option>
+            </select>
+
+            <div class="view-toggle" role="group" aria-label="布局切换">
+              <button type="button" id="btn-view-grid" class="view-btn active" title="多列卡片网格视图">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="3" y="3" width="7" height="7"></rect>
+                  <rect x="14" y="3" width="7" height="7"></rect>
+                  <rect x="14" y="14" width="7" height="7"></rect>
+                  <rect x="3" y="14" width="7" height="7"></rect>
+                </svg>
+              </button>
+              <button type="button" id="btn-view-list" class="view-btn" title="紧凑高密列表视图">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                  <line x1="8" y1="6" x2="21" y2="6"></line>
+                  <line x1="8" y1="12" x2="21" y2="12"></line>
+                  <line x1="8" y1="18" x2="21" y2="18"></line>
+                  <line x1="3" y1="6" x2="3.01" y2="6"></line>
+                  <line x1="3" y1="12" x2="3.01" y2="12"></line>
+                  <line x1="3" y1="18" x2="3.01" y2="18"></line>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 搜索与分词的「语义空间近邻词扩展栏」 -->
+        <div id="semantic-expansion-bar" class="semantic-expansion-bar hidden">
+          <span class="sem-exp-title">🧬 语义空间近邻词推荐：</span>
+          <div id="semantic-expansion-chips" class="sem-exp-chips"></div>
+        </div>
+
+        <!-- 批量选择悬浮工具栏 -->
+        <div id="batch-bar" class="batch-bar hidden">
+          <div class="batch-info">
+            <span>已选中 <strong id="batch-count">0</strong> 项</span>
+            <button type="button" id="btn-batch-clear" class="link-btn">取消选择</button>
+          </div>
+          <div class="batch-actions">
+            <button type="button" id="btn-batch-move" class="btn btn-sm btn-secondary">移动到文件夹...</button>
+            <button type="button" id="btn-batch-domain" class="btn btn-sm btn-accent">选中项按域名归类</button>
+            <button type="button" id="btn-batch-semantic" class="btn btn-sm btn-purple">选中项按语义建组</button>
+            <button type="button" id="btn-batch-open" class="btn btn-sm btn-secondary">批量打开网页</button>
+            <button type="button" id="btn-batch-delete" class="btn btn-sm btn-danger">批量删除</button>
+          </div>
+        </div>
+
+        <!-- 交互式 2D / 3D 语义空间主画布（切换至语义星图/星系视图时展示） -->
+        <div id="semantic-map-stage" class="semantic-map-stage hidden">
+          <div class="map-toolbar">
+            <div class="map-tool-seg" role="group" aria-label="空间维度切换">
+              <button type="button" id="btn-dim-2d" class="map-seg-btn active" title="切换到二维平面星云视图">
+                🌌 2D
+              </button>
+              <button type="button" id="btn-dim-3d" class="map-seg-btn" title="切换到三维球体深空星系视图（左键旋转 / 右键平移 / 滚轮纵深推进）">
+                🪐 3D
+              </button>
+            </div>
+
+            <div class="map-tool-seg" role="group" aria-label="空间交互模式">
+              <button type="button" id="btn-map-tool-explore" class="map-seg-btn active" title="拖拽牵引物理星团（按住 Shift 可直接框选）">
+                🖐️ 漫游牵引
+              </button>
+              <button type="button" id="btn-map-tool-lasso" class="map-seg-btn" title="在 2D 星图上画框圈选一片书签，一键归档新建文件夹">
+                ⬚ 框选建组
+              </button>
+              <button type="button" id="btn-map-tool-path" class="map-seg-btn" title="依次点击任意两个节点，自动探测它们之间的最短语义关联路径">
+                🔗 语义寻路
+              </button>
+            </div>
+
+            <input
+              type="text"
+              id="input-map-spotlight"
+              class="map-spotlight-input"
+              placeholder="星图聚光灯定位 (回车飞行)..."
+              autocomplete="off"
+            />
+
+            <div class="map-toolbar-group">
+              <select id="select-map-mode" class="rail-mini-select" title="星图节点投影类型">
+                <option value="hybrid" selected>词汇 + 书签星系</option>
+                <option value="words">纯概念词拓扑</option>
+                <option value="bookmarks">纯书签相似网</option>
+              </select>
+            </div>
+
+            <div class="map-toolbar-group">
+              <label for="range-map-threshold">连线密度</label>
+              <input type="range" id="range-map-threshold" min="0.10" max="0.56" step="0.02" value="0.18" />
+              <span id="label-map-threshold" class="map-thresh-val">18%</span>
+            </div>
+
+            <button type="button" id="btn-map-physics" class="btn btn-sm btn-secondary active-pill" title="开启/冻结实时弹簧引力物理引擎">
+              ⚡ 物理引力
+            </button>
+            <button type="button" id="btn-map-nebula" class="btn btn-sm btn-secondary active-pill" title="显示/隐藏语义主题星云团块或 3D 天球经纬环">
+              ☁️ 星云团块
+            </button>
+            <button type="button" id="btn-map-autorotate" class="btn btn-sm btn-secondary active-pill hidden" title="开启/暂停 3D 语义星系自动环绕巡航">
+              🔄 自动自转
+            </button>
+          </div>
+
+          <!-- 两点语义寻路路径导航横幅 -->
+          <div id="map-path-banner" class="map-floating-banner hidden">
+            <div id="map-path-chain" class="map-path-chain"></div>
+            <button type="button" id="btn-clear-path" class="btn btn-sm btn-secondary">退出寻路</button>
+          </div>
+
+          <!-- 空间框选书签直接建组悬浮动作条 -->
+          <div id="map-lasso-bar" class="map-floating-banner lasso-banner hidden">
+            <span id="map-lasso-summary" class="lasso-summary-text"></span>
+            <input type="text" id="input-lasso-folder" class="lasso-folder-input" placeholder="输入新主题文件夹名称..." />
+            <button type="button" id="btn-lasso-create-folder" class="btn btn-sm btn-primary">📁 一键建为文件夹</button>
+            <button type="button" id="btn-lasso-move" class="btn btn-sm btn-secondary">移动到...</button>
+            <button type="button" id="btn-lasso-open" class="btn btn-sm btn-secondary">批量打开</button>
+            <button type="button" id="btn-lasso-cancel" class="link-btn">取消</button>
+          </div>
+
+          <canvas id="semantic-canvas" class="semantic-canvas"></canvas>
+          <canvas id="semantic-canvas-3d" class="semantic-canvas hidden"></canvas>
+
+          <!-- 左下鹰眼小地图旁边的快捷视口控制条 -->
+          <div class="map-zoom-dock">
+            <button type="button" id="btn-map-zoom-in" class="map-dock-btn" title="放大">+</button>
+            <button type="button" id="btn-map-zoom-out" class="map-dock-btn" title="缩小">−</button>
+            <button type="button" id="btn-map-fit" class="map-dock-btn" title="居中适配全图">适配</button>
+            <button type="button" id="btn-map-reheat" class="map-dock-btn" title="注入引力能量重新舒展布局">舒展</button>
+          </div>
+
+          <!-- 光标悬停轻量气泡 -->
+          <div id="map-hover-tooltip" class="map-hover-tooltip hidden"></div>
+
+          <!-- 右下选中节点详情与连续跳转巡航面板 -->
+          <div id="map-node-inspector" class="map-node-inspector hidden"></div>
+        </div>
+
+        <!-- 主列表滚动容器 -->
+        <div id="items-scroll" class="items-scroll">
+          <div id="items-container" class="items-grid"></div>
+        </div>
+      </main>
+
+      <!-- 右栏：高频分词云 & 网站域名透视双模面板 -->
+      <aside id="domain-rail" class="sidebar-right">
+        <div class="rail-tabs">
+          <button type="button" id="tab-rail-words" class="rail-tab active">🔥 高频分词</button>
+          <button type="button" id="tab-rail-domains" class="rail-tab">🌐 网站域名</button>
+        </div>
+
+        <!-- 面板 A：高频分词检索与词云 -->
+        <div id="rail-panel-words" class="rail-panel">
+          <div class="rail-controls">
+            <input
+              type="text"
+              id="input-word-filter"
+              class="rail-search-input"
+              placeholder="搜索高频分词 (如: 开发 / Git)..."
+              autocomplete="off"
+            />
+            <div class="rail-filter-row">
+              <select id="select-word-scope" class="rail-mini-select" title="词频统计范围">
+                <option value="global">全库词频 (IndexedDB)</option>
+                <option value="view">当前视图词频</option>
+              </select>
+              <select id="select-word-lang" class="rail-mini-select" title="分词语言筛选">
+                <option value="all">中英全部</option>
+                <option value="zh">中文热词</option>
+                <option value="en">英文/技术</option>
+              </select>
+            </div>
+            <p id="words-rail-subtitle" class="rail-subtitle">正在统计分词词频...</p>
+          </div>
+          <div id="word-cloud-list" class="word-cloud-list"></div>
+        </div>
+
+        <!-- 面板 B：网站域名统计透视 -->
+        <div id="rail-panel-domains" class="rail-panel hidden">
+          <div class="rail-header">
+            <div>
+              <p id="rail-subtitle" class="rail-subtitle">当前视图域名分布</p>
+            </div>
+          </div>
+          <div class="rail-cta">
+            <button type="button" id="btn-rail-organize" class="btn btn-block btn-accent-soft">
+              一键将散落书签按域名归类
+            </button>
+          </div>
+          <div id="domain-list" class="domain-list"></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- 右键上下文菜单 -->
+  <div id="context-menu" class="context-menu hidden" role="menu"></div>
+
+  <!-- 弹窗 1：新建 / 编辑 书签或文件夹 -->
+  <div id="modal-edit" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modal-edit-title">编辑书签</h3>
+        <button type="button" class="modal-close" data-close-modal="modal-edit">×</button>
+      </div>
+      <form id="form-edit" class="modal-body">
+        <div class="form-group">
+          <label for="input-edit-title">名称 / 标题</label>
+          <input type="text" id="input-edit-title" required placeholder="输入书签或文件夹名称" />
+        </div>
+        <div id="group-edit-url" class="form-group">
+          <label for="input-edit-url">网址 (URL)</label>
+          <input type="url" id="input-edit-url" placeholder="https://example.com" />
+        </div>
+        <div id="group-edit-parent" class="form-group">
+          <label for="select-edit-parent">所在文件夹</label>
+          <select id="select-edit-parent"></select>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal="modal-edit">取消</button>
+          <button type="submit" class="btn btn-primary">保存修改</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗 2：移动到目标文件夹（支持单项与批量移动 + 快速新建子文件夹） -->
+  <div id="modal-move" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modal-move-title">移动到文件夹</h3>
+        <button type="button" class="modal-close" data-close-modal="modal-move">×</button>
+      </div>
+      <div class="modal-body">
+        <input
+          type="text"
+          id="move-folder-search"
+          class="move-search-input"
+          placeholder="输入关键词快速筛选目标文件夹..."
+        />
+        <div id="move-folder-list" class="move-folder-list"></div>
+        <div class="move-new-subfolder">
+          <input
+            type="text"
+            id="input-quick-subfolder"
+            placeholder="在上方选中的文件夹下新建子文件夹..."
+          />
+          <button type="button" id="btn-create-quick-subfolder" class="btn btn-sm btn-secondary">新建</button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-move">取消</button>
+        <button type="button" id="btn-confirm-move" class="btn btn-primary">确认移动</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 3：按网站域名自动归类预览 -->
+  <div id="modal-domain-group" class="modal-backdrop hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h3>按网站域名智能归类文件夹</h3>
+        <button type="button" class="modal-close" data-close-modal="modal-domain-group">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          自动识别书签所属主域名与常见站点名称，在目标目录下创建分类文件夹并归入对应书签（同名文件夹将自动合并复用）。
+        </p>
+
+        <div class="domain-options-grid">
+          <div class="form-group">
+            <label for="select-domain-scope">整理范围</label>
+            <select id="select-domain-scope">
+              <option value="current">当前文件夹下的直属书签</option>
+              <option value="selected">当前已勾选的书签</option>
+              <option value="bar">「书签栏」根目录下的所有直属散落书签</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="select-domain-min">建文件夹阈值</label>
+            <select id="select-domain-min">
+              <option value="2" selected>同域名 ≥ 2 个书签时建文件夹（推荐）</option>
+              <option value="1">所有域名均独立建文件夹（≥ 1 个）</option>
+              <option value="3">同域名 ≥ 3 个书签时才建文件夹</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="select-domain-singletons">零散单个书签处理</label>
+            <select id="select-domain-singletons">
+              <option value="keep" selected>保留在原位置不动（推荐）</option>
+              <option value="misc">统一移入「其他零散网站」文件夹</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="domain-plan-summary" class="plan-summary"></div>
+        <div id="domain-plan-list" class="domain-plan-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-domain-group">取消</button>
+        <button type="button" id="btn-execute-domain-group" class="btn btn-primary">确认一键归类</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 4：书签备份导出与导入恢复 -->
+  <div id="modal-backup" class="modal-backdrop hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h3>书签备份导出与恢复</h3>
+        <button type="button" class="modal-close" data-close-modal="modal-backup">×</button>
+      </div>
+      <div class="modal-body backup-sections">
+        <section class="backup-box">
+          <h4>1. 导出当前全部书签备份</h4>
+          <p class="backup-hint" id="backup-export-summary">
+            完整导出你的「书签栏」、「其他书签」及所有多级子目录数据。
+          </p>
+          <div class="backup-btn-row">
+            <button type="button" id="btn-export-json" class="btn btn-primary">
+              导出 JSON 结构化备份 (.json)
+            </button>
+            <button type="button" id="btn-export-html" class="btn btn-secondary">
+              导出浏览器通用书签 (.html)
+            </button>
+          </div>
+        </section>
+
+        <section class="backup-box">
+          <h4>2. 从备份文件导入 / 恢复</h4>
+          <p class="backup-hint">
+            支持导入本扩展导出的 <code>.json</code> 备份，或 Chrome / Edge / Firefox 导出的标准 <code>.html</code> 书签文件。
+          </p>
+
+          <label class="file-dropzone" id="backup-dropzone">
+            <input type="file" id="input-backup-file" accept=".json,.html,.htm" hidden />
+            <span id="backup-file-label">点击选择或拖拽 .json / .html 备份文件到此处</span>
+          </label>
+
+          <div id="backup-import-options" class="backup-import-options hidden">
+            <div id="backup-parsed-info" class="plan-summary"></div>
+            <div class="domain-options-grid">
+              <div class="form-group">
+                <label for="select-import-target">导入存放位置</label>
+                <select id="select-import-target"></select>
+              </div>
+              <div class="form-group">
+                <label for="select-import-mode">恢复策略</label>
+                <select id="select-import-mode">
+                  <option value="new_folder" selected>安全恢复：新建独立备份时间戳文件夹（零覆盖风险）</option>
+                  <option value="merge">智能合并：同名目录自动合并并跳过重复网址</option>
+                </select>
+              </div>
+            </div>
+            <button type="button" id="btn-execute-import" class="btn btn-primary">开始执行导入恢复</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 5：单条书签「相似书签推荐」(More Like This - 余弦相似度) -->
+  <div id="modal-similar" class="modal-backdrop hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h3>🧭 语义空间相似书签发现</h3>
+        <button type="button" class="modal-close" data-close-modal="modal-similar">×</button>
+      </div>
+      <div class="modal-body">
+        <div id="similar-target-box" class="similar-target-box"></div>
+        <div id="similar-results-list" class="similar-results-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-similar">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 6：按语义空间向量聚类自动建组 -->
+  <div id="modal-semantic-cluster" class="modal-backdrop hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h3>🧠 按语义空间聚类自动建组</h3>
+        <button type="button" class="modal-close" data-close-modal="modal-semantic-cluster">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          突破传统的「按域名归类」局限，基于 TF-IDF + 二阶语义扩散向量的余弦相似度，将来自<strong>不同网站但内容主题相近</strong>的书签自动聚合成主题文件夹。
+        </p>
+        <div class="domain-options-grid">
+          <div class="form-group">
+            <label for="select-sem-scope">聚类范围</label>
+            <select id="select-sem-scope">
+              <option value="current">当前文件夹下的直属书签</option>
+              <option value="selected">当前已勾选的书签</option>
+              <option value="bar">「书签栏」根目录下的所有直属散落书签</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="select-sem-granularity">语义聚类粒度</label>
+            <select id="select-sem-granularity">
+              <option value="balanced" selected>均衡主题簇（推荐，余弦相似 ≥ 11%）</option>
+              <option value="fine">精细子主题（高内聚，余弦相似 ≥ 22%）</option>
+              <option value="broad">宽泛大领域（大类聚合，余弦相似 ≥ 6%）</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="select-sem-min">最小成组数量</label>
+            <select id="select-sem-min">
+              <option value="2" selected>每组至少 ≥ 2 个相似书签</option>
+              <option value="3">每组至少 ≥ 3 个相似书签</option>
+            </select>
+          </div>
+        </div>
+        <div id="sem-cluster-summary" class="plan-summary"></div>
+        <div id="sem-cluster-list" class="domain-plan-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-semantic-cluster">取消</button>
+        <button type="button" id="btn-execute-sem-cluster" class="btn btn-primary">确认一键语义建组</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 全局轻提示容器 -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
