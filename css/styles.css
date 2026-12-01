@@ -1698,6 +1698,43 @@ mark.hl {
   font-weight: 500;
   box-shadow: var(--shadow-md);
   animation: toast-in 0.2s ease;
+  max-width: min(420px, calc(100vw - 40px));
+}
+
+.toast-undoable {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.toast-message {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.toast-undo-btn {
+  border: 1px solid color-mix(in srgb, var(--bg-surface) 45%, transparent);
+  background: color-mix(in srgb, var(--bg-surface) 16%, transparent);
+  color: var(--bg-surface);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.toast-undo-btn:hover {
+  background: color-mix(in srgb, var(--bg-surface) 28%, transparent);
+}
+
+.toast-undo-hint {
+  font-size: 11px;
+  opacity: 0.72;
+  font-weight: 500;
+  flex: 0 0 auto;
 }
 
 @keyframes toast-in {
