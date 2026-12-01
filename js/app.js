@@ -90,6 +90,8 @@ const state = {
   semanticClusterPlan: null,
   mapInstance: null,
   map3dInstance: null,
+  autoRotate3D: false,
+  cosmos3D: true,
   currentLassoBookmarkIds: [],
   parsedBackup: null
 };
@@ -108,6 +110,8 @@ function loadPrefs() {
     if (prefs.layout === "grid" || prefs.layout === "list") state.layout = prefs.layout;
     if (prefs.theme === "dark" || prefs.theme === "light") state.theme = prefs.theme;
     if (typeof prefs.railCollapsed === "boolean") state.railCollapsed = prefs.railCollapsed;
+    if (typeof prefs.autoRotate3D === "boolean") state.autoRotate3D = prefs.autoRotate3D;
+    if (typeof prefs.cosmos3D === "boolean") state.cosmos3D = prefs.cosmos3D;
     if (Array.isArray(prefs.expandedFolders) && prefs.expandedFolders.length > 0) {
       state.expandedFolders = new Set(prefs.expandedFolders);
     }
@@ -124,6 +128,8 @@ function savePrefs() {
         layout: state.layout,
         theme: state.theme,
         railCollapsed: state.railCollapsed,
+        autoRotate3D: state.autoRotate3D,
+        cosmos3D: state.cosmos3D,
         expandedFolders: Array.from(state.expandedFolders)
       })
     );
@@ -2449,15 +2455,25 @@ async function renderSemanticExpansionBar(seq) {
  * 2. 交互式 2D 语义空间星图渲染、框选建组、语义寻路与连续跳转检查器
  */
 async function renderSemanticStarMap() {
+  const stageEl = document.getElementById("semantic-map-stage");
   const canvas2d = document.getElementById("semantic-canvas");
   const canvas3d = document.getElementById("semantic-canvas-3d");
   const inspector = document.getElementById("map-node-inspector");
   const tooltip = document.getElementById("map-hover-tooltip");
+  const btnAutoRotate = document.getElementById("btn-map-autorotate");
+  const btnBackdrop = document.getElementById("btn-map-backdrop");
   const is3D = state.viewType === "semantic-3d";
 
   document.getElementById("btn-dim-2d").classList.toggle("active", !is3D);
   document.getElementById("btn-dim-3d").classList.toggle("active", is3D);
-  document.getElementById("btn-map-autorotate").classList.toggle("hidden", !is3D);
+  btnAutoRotate.classList.toggle("hidden", !is3D);
+  btnBackdrop.classList.toggle("hidden", !is3D);
+
+  btnAutoRotate.classList.toggle("active-pill", state.autoRotate3D);
+  btnAutoRotate.setAttribute("aria-pressed", String(state.autoRotate3D));
+  btnBackdrop.classList.toggle("active-pill", state.cosmos3D);
+  btnBackdrop.setAttribute("aria-pressed", String(state.cosmos3D));
+  stageEl.classList.toggle("cosmos-3d", is3D && state.cosmos3D);
 
   canvas2d.classList.toggle("hidden", is3D);
   canvas3d.classList.toggle("hidden", !is3D);
@@ -2510,6 +2526,8 @@ async function renderSemanticStarMap() {
     if (!state.map3dInstance) {
       state.map3dInstance = new SemanticSpace3DView(canvas3d, sharedCallbacks);
     }
+    state.map3dInstance.setAutoRotate(state.autoRotate3D);
+    state.map3dInstance.setCosmosBackdrop(state.cosmos3D);
     state.map3dInstance.setActive(true);
     state.map3dInstance.setGraphData(snapshot);
   } else {
@@ -3306,9 +3324,23 @@ function bindEvents() {
 
   const btnAutoRotate = document.getElementById("btn-map-autorotate");
   btnAutoRotate.addEventListener("click", () => {
-    const next = !btnAutoRotate.classList.contains("active-pill");
+    const next = !state.autoRotate3D;
+    state.autoRotate3D = next;
     btnAutoRotate.classList.toggle("active-pill", next);
+    btnAutoRotate.setAttribute("aria-pressed", String(next));
     state.map3dInstance?.setAutoRotate(next);
+    savePrefs();
+  });
+
+  const btnBackdrop = document.getElementById("btn-map-backdrop");
+  btnBackdrop.addEventListener("click", () => {
+    const next = !state.cosmos3D;
+    state.cosmos3D = next;
+    btnBackdrop.classList.toggle("active-pill", next);
+    btnBackdrop.setAttribute("aria-pressed", String(next));
+    document.getElementById("semantic-map-stage").classList.toggle("cosmos-3d", next);
+    state.map3dInstance?.setCosmosBackdrop(next);
+    savePrefs();
   });
 
   const setMapToolActive = (mode) => {

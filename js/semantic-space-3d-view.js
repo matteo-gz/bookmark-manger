@@ -72,7 +72,10 @@ export class SemanticSpace3DView {
     this.minEdgeWeight = 0.18;
     this.physicsEnabled = true;
     this.showNebulae = true; // 在 3D 模式下控制天球经纬线参考网与簇核心光晕
-    this.autoRotate = true;
+    this.autoRotate = false; // 默认静止，由用户主动开启
+    this.cosmos = true; // 深空幕布
+    this.reducedMotionMQ =
+      typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
     this.spotlightQuery = "";
     this.spotlightIds = new Set();
 
@@ -190,6 +193,11 @@ export class SemanticSpace3DView {
   setAutoRotate(enabled) {
     this.autoRotate = Boolean(enabled);
     if (this.autoRotate) this._ensureLoop();
+  }
+
+  setCosmosBackdrop(enabled) {
+    this.cosmos = Boolean(enabled);
+    this.render();
   }
 
   setSpotlightQuery(query) {
@@ -501,8 +509,12 @@ export class SemanticSpace3DView {
           this.velYaw *= 0.92;
           this.velPitch *= 0.92;
           keepRunning = true;
-        } else if (this.autoRotate && !this.hoveredNode) {
-          this.yaw += 0.0022;
+        } else if (
+          this.autoRotate &&
+          !this.hoveredNode &&
+          !this.reducedMotionMQ?.matches
+        ) {
+          this.yaw += 0.0009; // 缓慢自转
           keepRunning = true;
         }
       }
@@ -1169,7 +1181,8 @@ export class SemanticSpace3DView {
     const height = this.canvas.height / dpr;
     if (width <= 0 || height <= 0) return;
 
-    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    const isDark =
+      this.cosmos || document.documentElement.getAttribute("data-theme") === "dark";
     const ctx = this.ctx;
 
     ctx.save();
@@ -1304,6 +1317,7 @@ export class SemanticSpace3DView {
 
     // 6. 从远到近绘制三维立体球体节点与清晰文字标注
     const pulse = 1 + 0.18 * Math.sin(now * 0.006);
+    const labelQueue = [];
 
     for (const item of visibleItems) {
       const { node, sx, sy, screenR, zEye, persp } = item;
@@ -1333,31 +1347,40 @@ export class SemanticSpace3DView {
       }
 
       if (node.kind === "word") {
-        // 3D 高光球体质感渐变 (3D Shaded Sphere)
-        const sphereGrad = ctx.createRadialGradient(
-          sx - screenR * 0.32,
-          sy - screenR * 0.32,
-          screenR * 0.12,
-          sx,
-          sy,
-          screenR
-        );
-        sphereGrad.addColorStop(0, "#ffffff");
-        sphereGrad.addColorStop(0.28, color);
-        sphereGrad.addColorStop(1, isDark ? "#0f172a" : "#1e1b4b");
-
+        // 柔光星核：外圈光晕 + 纯色实心圆 + 细高光环（取代厚重的塑料球渐变）
+        const r = screenR * 0.78;
+        const halo = ctx.createRadialGradient(sx, sy, r * 0.4, sx, sy, r * 2.4);
+        halo.addColorStop(0, `${color}66`);
+        halo.addColorStop(1, `${color}00`);
         ctx.beginPath();
-        ctx.arc(sx, sy, screenR, 0, Math.PI * 2);
-        ctx.fillStyle = sphereGrad;
+        ctx.arc(sx, sy, r * 2.4, 0, Math.PI * 2);
+        ctx.fillStyle = halo;
         ctx.fill();
 
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = isDark ? "rgba(255,255,255,0.75)" : "rgba(255,255,255,0.95)";
+        ctx.stroke();
+
         if (persp >= 0.62 || node.count >= 2 || isFocused || isSpotlit || isPathNode) {
-          const fontSize = Math.max(9.5, Math.min(15, 12 * Math.pow(persp, 0.65)));
-          ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif`;
-          ctx.textAlign = "center";
-          ctx.textBaseline = "top";
-          ctx.fillStyle = isDark ? "#f8fafc" : "#0f172a";
-          ctx.fillText(`${node.label} (${node.count})`, sx, sy + screenR + 3);
+          const fontSize = Math.max(10, Math.min(14, 12 * Math.pow(persp, 0.6)));
+          labelQueue.push({
+            text: `${node.label} (${node.count})`,
+            x: sx,
+            y: sy + r + 4,
+            font: `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif`,
+            align: "center",
+            baseline: "top",
+            alpha: isDimmed ? 0.18 : Math.max(0.55, depthFog),
+            priority:
+              (isFocused || isSpotlit || isPathNode ? 1000 : 0) +
+              (isNeighbor ? 300 : 0) +
+              node.count * 4 +
+              persp * 10
+          });
         }
       } else {
         const r = isFocused || isLassoHit ? screenR * 1.35 : screenR;
@@ -1380,16 +1403,50 @@ export class SemanticSpace3DView {
         ) {
           const shortTitle =
             node.label.length > 20 ? `${node.label.slice(0, 20)}…` : node.label;
-          ctx.font = `${Math.max(9.5, Math.min(13, 10.5 * Math.pow(persp, 0.5)))}px sans-serif`;
-          ctx.textAlign = "left";
-          ctx.textBaseline = "middle";
-          ctx.fillStyle = isDark ? "#cbd5e1" : "#334155";
-          ctx.fillText(shortTitle, sx + r + 5, sy);
+          labelQueue.push({
+            text: shortTitle,
+            x: sx + r + 5,
+            y: sy,
+            font: `${Math.max(10, Math.min(13, 10.5 * Math.pow(persp, 0.5)))}px sans-serif`,
+            align: "left",
+            baseline: "middle",
+            alpha: isDimmed ? 0.18 : 0.95,
+            priority:
+              (isFocused || isSpotlit || isPathNode ? 900 : 0) + (isNeighbor ? 250 : 0) + persp * 5
+          });
         }
       }
 
       ctx.restore();
     }
+
+    // 6b. 标签统一碰撞检测：按优先级绘制，重叠的低优先级标签自动隐藏，并加描边保证可读
+    labelQueue.sort((a, b) => b.priority - a.priority);
+    const placed = [];
+    ctx.save();
+    ctx.lineJoin = "round";
+    for (const lb of labelQueue) {
+      ctx.font = lb.font;
+      const w = ctx.measureText(lb.text).width;
+      const h = parseFloat(lb.font.match(/(\d+(\.\d+)?)px/)?.[1] || 12) + 2;
+      const x0 = lb.align === "center" ? lb.x - w / 2 : lb.x;
+      const y0 = lb.baseline === "middle" ? lb.y - h / 2 : lb.y;
+      const box = { x0: x0 - 2, y0: y0 - 1, x1: x0 + w + 2, y1: y0 + h + 1 };
+      const hit = placed.some(
+        (p) => box.x0 < p.x1 && box.x1 > p.x0 && box.y0 < p.y1 && box.y1 > p.y0
+      );
+      if (hit && lb.priority < 900) continue;
+      placed.push(box);
+      ctx.globalAlpha = lb.alpha;
+      ctx.textAlign = lb.align;
+      ctx.textBaseline = lb.baseline;
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = isDark ? "rgba(6, 10, 21, 0.85)" : "rgba(248, 250, 255, 0.9)";
+      ctx.strokeText(lb.text, lb.x, lb.y);
+      ctx.fillStyle = isDark ? "#f1f5f9" : "#0f172a";
+      ctx.fillText(lb.text, lb.x, lb.y);
+    }
+    ctx.restore();
 
     // 7. 绘制三维框选矩形框
     if (this.isLassoing && this.lassoRect) {
