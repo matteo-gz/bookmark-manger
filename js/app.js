@@ -30,6 +30,10 @@ import {
   snapshotSubtree,
   captureMoveOrigins
 } from "./operation-history.js";
+import {
+  bookmarkMetaStore,
+  parseTagsInput
+} from "./bookmark-meta.js";
 
 const PREFS_KEY = "bm_pro_ui_prefs_v1";
 
@@ -41,7 +45,7 @@ const state = {
   duplicateUrlSet: new Set(),
   bookmarksBarId: "1",
 
-  // 当前导航视图：'folder' | 'all' | 'recent' | 'duplicates'
+  // 当前导航视图：'folder' | 'all' | 'recent' | 'duplicates' | 'tagged' | ...
   viewType: "folder",
   currentFolderId: "1",
 
@@ -51,16 +55,19 @@ const state = {
   typeFilter: "all",
   domainFilter: "",
   selectedSegments: new Map(), // key -> displayWord (支持点击高频分词精准过滤，可叠加多个)
+  selectedTags: new Map(), // key(lower) -> displayTag（本地用户标签筛选，可叠加）
   sortBy: "index",
   layout: "grid", // 'grid' | 'list'
   theme: "light",
   railCollapsed: false,
 
-  // 右侧高频分词 / 域名透视双模状态
-  railTab: "words", // 'words' | 'domains'
+  // 右侧高频分词 / 本地标签 / 域名透视
+  railTab: "words", // 'words' | 'tags' | 'domains'
   wordSearchFilter: "",
+  tagSearchFilter: "",
   wordScope: "global", // 'global' | 'view'
   wordLang: "all", // 'all' | 'zh' | 'en'
+  batchTagTargetIds: [],
 
   // IndexedDB 检索状态与防竞态序号
   querySeq: 0,
@@ -198,6 +205,15 @@ async function refreshTree() {
   // 剔除已不存在的已选 ID
   for (const id of Array.from(state.selectedIds)) {
     if (!state.nodeById.has(id)) state.selectedIds.delete(id);
+  }
+
+  // 本地标签/备注：按书签树清理孤儿，并尝试用 url 回挂
+  if (!bookmarkMetaStore.loaded) {
+    await bookmarkMetaStore.load();
+  }
+  await bookmarkMetaStore.syncWithTree(state.nodeById);
+  for (const bm of state.allBookmarks) {
+    bm._meta = bookmarkMetaStore.get(bm.id);
   }
 
   // 全量同步写入 IndexedDB 倒排索引库
@@ -376,11 +392,66 @@ function isReorderAllowed() {
     state.viewType === "folder" &&
     !state.searchQuery.trim() &&
     state.selectedSegments.size === 0 &&
+    state.selectedTags.size === 0 &&
     state.timeFilter === "all" &&
     state.typeFilter === "all" &&
     !state.domainFilter &&
     state.sortBy === "index"
   );
+}
+
+function toggleUserTagFilter(tag) {
+  const display = String(tag || "").trim();
+  if (!display) return;
+  const key = display.toLowerCase();
+  if (state.selectedTags.has(key)) state.selectedTags.delete(key);
+  else state.selectedTags.set(key, display);
+  renderAll();
+}
+
+function renderActiveTagChips() {
+  const wrap = document.getElementById("active-tag-chips");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  for (const [key, tag] of state.selectedTags.entries()) {
+    const chip = document.createElement("div");
+    chip.className = "active-filter-chip user-tag-chip";
+    const span = document.createElement("span");
+    span.textContent = `标签：${tag}`;
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.title = "移除此标签过滤";
+    closeBtn.textContent = "×";
+    closeBtn.addEventListener("click", () => {
+      state.selectedTags.delete(key);
+      renderAll();
+    });
+    chip.append(span, closeBtn);
+    wrap.appendChild(chip);
+  }
+}
+
+function renderTagSuggestionButtons(container, onPick) {
+  if (!container) return;
+  container.innerHTML = "";
+  const stats = bookmarkMetaStore.listTagStats().slice(0, 18);
+  for (const item of stats) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tag-suggest-btn";
+    btn.textContent = item.tag;
+    btn.title = `使用标签「${item.tag}」（${item.count}）`;
+    btn.addEventListener("click", () => onPick(item.tag));
+    container.appendChild(btn);
+  }
+}
+
+function appendTagToInput(inputEl, tag) {
+  if (!inputEl) return;
+  const existing = parseTagsInput(inputEl.value);
+  const next = parseTagsInput([...existing, tag].join(","));
+  inputEl.value = next.join(", ");
+  inputEl.focus();
 }
 
 // ==================== 视图计算与渲染 ====================
@@ -410,6 +481,12 @@ function renderSmartCounts() {
 
   const dupCount = state.allBookmarks.filter((b) => state.duplicateUrlSet.has(b.url)).length;
   document.getElementById("count-duplicates").textContent = String(dupCount);
+
+  const taggedCount = state.allBookmarks.filter(
+    (b) => (b._meta?.tags?.length || 0) > 0 || Boolean(b._meta?.note)
+  ).length;
+  const taggedCountEl = document.getElementById("count-tagged");
+  if (taggedCountEl) taggedCountEl.textContent = String(taggedCount);
 
   const semEdgesEl = document.getElementById("count-semantic-edges");
   if (semEdgesEl) {
@@ -562,11 +639,21 @@ function renderBreadcrumbs() {
     return;
   }
 
+  if (state.selectedTags.size > 0 && state.viewType === "folder") {
+    const tags = Array.from(state.selectedTags.values()).join(" + ");
+    const label = document.createElement("span");
+    label.className = "crumb-btn current";
+    label.textContent = `🏷️ 本地标签筛选：「${tags}」`;
+    container.appendChild(label);
+    return;
+  }
+
   if (state.viewType !== "folder") {
     const titles = {
       all: "🗂️ 全部书签汇总",
       recent: "🕒 最近添加的书签",
       duplicates: "🔁 重复网址书签检查",
+      tagged: "🏷️ 已打本地标签 / 备注的书签",
       "semantic-map": "🌌 2D 语义空间星图（拖拽节点弹性牵引 · 按住 Shift 框选建组）",
       "semantic-3d": "🪐 3D 语义空间星系（左键 360° 旋转 · 右键平移 · 滚轮穿行星团 · 点击左下 X/Y/Z 罗盘切视角）"
     };
@@ -620,9 +707,24 @@ async function getBaseCandidateNodes(seq) {
     });
     if (seq !== state.querySeq) return null;
 
-    const matchedNodes = searchRes.ids
-      .map((id) => state.nodeById.get(id))
-      .filter(Boolean);
+    const seen = new Set();
+    const matchedNodes = [];
+    for (const id of searchRes.ids) {
+      const node = state.nodeById.get(id);
+      if (!node || seen.has(id)) continue;
+      seen.add(id);
+      matchedNodes.push(node);
+    }
+
+    // 补齐仅命中本地标签/备注的书签（不依赖 IndexedDB）
+    const tokens = parseSearchQueryTokens(q);
+    for (const bm of state.allBookmarks) {
+      if (seen.has(bm.id)) continue;
+      if (bookmarkMetaStore.matchesSearchTokens(bm.id, tokens)) {
+        seen.add(bm.id);
+        matchedNodes.push(bm);
+      }
+    }
 
     state.lastSearchMetrics = {
       hitCount: matchedNodes.length,
@@ -654,6 +756,16 @@ async function getBaseCandidateNodes(seq) {
       .filter((b) => state.duplicateUrlSet.has(b.url))
       .sort((a, b) => a.url.localeCompare(b.url));
   }
+  if (state.viewType === "tagged") {
+    return state.allBookmarks.filter(
+      (b) => (b._meta?.tags?.length || 0) > 0 || Boolean(b._meta?.note)
+    );
+  }
+
+  // 仅按本地标签筛选且仍在文件夹导航时，改为全库书签以便跨文件夹聚合
+  if (state.selectedTags.size > 0) {
+    return [...state.allBookmarks];
+  }
 
   const folder = state.nodeById.get(state.currentFolderId);
   return folder?.children ? [...folder.children] : [];
@@ -667,15 +779,18 @@ async function renderMainItemsAndDomainRail() {
   const isMapMode =
     (state.viewType === "semantic-map" || state.viewType === "semantic-3d") &&
     !state.searchQuery.trim() &&
-    state.selectedSegments.size === 0;
+    state.selectedSegments.size === 0 &&
+    state.selectedTags.size === 0;
 
   if (isMapMode) {
     mapStage.classList.remove("hidden");
     itemsScroll.classList.add("hidden");
     document.getElementById("semantic-expansion-bar").classList.add("hidden");
     renderActiveSegmentChips();
+    renderActiveTagChips();
     renderDomainRail(state.allBookmarks);
     await renderWordsRail(state.allBookmarks, seq);
+    renderUserTagsRail();
     await renderSemanticStarMap();
     return;
   }
@@ -711,14 +826,16 @@ async function renderMainItemsAndDomainRail() {
     return true;
   });
 
-  // 渲染右侧域名统计透视栏 & 高频分词词云面板
+  // 渲染右侧域名统计透视栏 & 高频分词 / 本地标签面板
   renderDomainRail(preDomainFiltered);
   await renderWordsRail(preDomainFiltered, seq);
   if (seq !== state.querySeq) return;
+  renderUserTagsRail();
 
   // 应用激活的分词筛选胶囊（兼容搜索模式与当前目录局部筛选模式）
   let finalItems = preDomainFiltered;
   renderActiveSegmentChips();
+  renderActiveTagChips();
   if (state.selectedSegments.size > 0) {
     const requiredKeys = Array.from(state.selectedSegments.keys());
     finalItems = finalItems.filter((n) => {
@@ -726,6 +843,13 @@ async function renderMainItemsAndDomainRail() {
       const nodeSegKeys = new Set((n._segmentsMeta || []).map((s) => s.key));
       return requiredKeys.every((rk) => nodeSegKeys.has(rk));
     });
+  }
+
+  if (state.selectedTags.size > 0) {
+    const requiredTags = Array.from(state.selectedTags.keys());
+    finalItems = finalItems.filter(
+      (n) => n.url && bookmarkMetaStore.hasAllTags(n.id, requiredTags)
+    );
   }
 
   // 应用域名过滤
@@ -788,6 +912,50 @@ function toggleSegmentFilter(key, displayWord) {
     state.selectedSegments.set(normKey, displayWord || key);
   }
   renderAll();
+}
+
+function renderUserTagsRail() {
+  const listEl = document.getElementById("user-tag-cloud-list");
+  const subtitleEl = document.getElementById("tags-rail-subtitle");
+  if (!listEl || !subtitleEl) return;
+
+  const kw = state.tagSearchFilter.trim().toLowerCase();
+  let stats = bookmarkMetaStore.listTagStats();
+  if (kw) {
+    stats = stats.filter((item) => item.tag.toLowerCase().includes(kw));
+  }
+
+  subtitleEl.textContent =
+    stats.length > 0
+      ? `共 ${stats.length} 个本地标签 · 点击筛选（可叠加）`
+      : "尚未添加本地标签：编辑书签或批量打标签后会出现在这里";
+
+  listEl.innerHTML = "";
+  if (stats.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "rail-empty-hint";
+    empty.textContent = kw ? "没有匹配的本地标签" : "暂无本地标签";
+    listEl.appendChild(empty);
+    return;
+  }
+
+  for (const item of stats) {
+    const key = item.tag.toLowerCase();
+    const isActive = state.selectedTags.has(key);
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = `word-chip user-tag-chip-btn ${isActive ? "active" : ""}`;
+    chip.title = `点击筛选带标签「${item.tag}」的书签`;
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "word-chip-label";
+    labelSpan.textContent = item.tag;
+    const countSpan = document.createElement("span");
+    countSpan.className = "word-chip-count";
+    countSpan.textContent = String(item.count);
+    chip.append(labelSpan, countSpan);
+    chip.addEventListener("click", () => toggleUserTagFilter(item.tag));
+    listEl.appendChild(chip);
+  }
 }
 
 function renderActiveSegmentChips() {
@@ -1156,6 +1324,37 @@ function renderItemCards(items) {
       dupTag.className = "bm-tag dup-tag";
       dupTag.textContent = "重复网址";
       metaTags.appendChild(dupTag);
+    }
+
+    // 本地用户标签（chrome.storage / localStorage 叠加层）
+    const userMeta = node._meta || bookmarkMetaStore.get(node.id);
+    if (!isFolder && Array.isArray(userMeta.tags) && userMeta.tags.length > 0) {
+      for (const tag of userMeta.tags.slice(0, 6)) {
+        const userTag = document.createElement("span");
+        const active = state.selectedTags.has(tag.toLowerCase());
+        userTag.className = `bm-tag user-tag ${active ? "active" : ""}`;
+        userTag.textContent = `#${tag}`;
+        userTag.title = `本地标签「${tag}」· 点击筛选`;
+        userTag.addEventListener("click", (e) => {
+          e.stopPropagation();
+          toggleUserTagFilter(tag);
+        });
+        metaTags.appendChild(userTag);
+      }
+      if (userMeta.tags.length > 6) {
+        const more = document.createElement("span");
+        more.className = "bm-tag user-tag";
+        more.textContent = `+${userMeta.tags.length - 6}`;
+        metaTags.appendChild(more);
+      }
+    }
+
+    if (!isFolder && userMeta.note) {
+      const noteTag = document.createElement("span");
+      noteTag.className = "bm-tag note-tag";
+      noteTag.textContent = "备注";
+      noteTag.title = userMeta.note;
+      metaTags.appendChild(noteTag);
     }
 
     // 展示该书签提取出的前 3 个核心语义分词标签（点击可按该分词筛选同类书签）
@@ -1541,6 +1740,21 @@ function populateFolderSelect(selectEl, selectedFolderId, excludeNodeId = null) 
   }
 }
 
+function setEditMetaFieldsVisible(show) {
+  const tagsGroup = document.getElementById("group-edit-tags");
+  const noteGroup = document.getElementById("group-edit-note");
+  tagsGroup?.classList.toggle("hidden", !show);
+  noteGroup?.classList.toggle("hidden", !show);
+  if (!show) {
+    const tagsInput = document.getElementById("input-edit-tags");
+    const noteInput = document.getElementById("input-edit-note");
+    if (tagsInput) tagsInput.value = "";
+    if (noteInput) noteInput.value = "";
+    const suggest = document.getElementById("edit-tag-suggestions");
+    if (suggest) suggest.innerHTML = "";
+  }
+}
+
 function openEditModal({ mode, nodeId = null, defaultParentId = null }) {
   const modal = document.getElementById("modal-edit");
   const titleHeading = document.getElementById("modal-edit-title");
@@ -1549,6 +1763,8 @@ function openEditModal({ mode, nodeId = null, defaultParentId = null }) {
   const urlInput = document.getElementById("input-edit-url");
   const parentGroup = document.getElementById("group-edit-parent");
   const parentSelect = document.getElementById("select-edit-parent");
+  const tagsInput = document.getElementById("input-edit-tags");
+  const noteInput = document.getElementById("input-edit-note");
 
   const activeParent =
     defaultParentId ||
@@ -1564,6 +1780,12 @@ function openEditModal({ mode, nodeId = null, defaultParentId = null }) {
     urlGroup.classList.remove("hidden");
     parentGroup.classList.remove("hidden");
     populateFolderSelect(parentSelect, activeParent);
+    setEditMetaFieldsVisible(true);
+    tagsInput.value = "";
+    noteInput.value = "";
+    renderTagSuggestionButtons(document.getElementById("edit-tag-suggestions"), (tag) =>
+      appendTagToInput(tagsInput, tag)
+    );
   } else if (mode === "create-folder") {
     titleHeading.textContent = "新建文件夹";
     titleInput.value = "";
@@ -1572,6 +1794,7 @@ function openEditModal({ mode, nodeId = null, defaultParentId = null }) {
     urlGroup.classList.add("hidden");
     parentGroup.classList.remove("hidden");
     populateFolderSelect(parentSelect, activeParent);
+    setEditMetaFieldsVisible(false);
   } else if (mode === "edit" && nodeId) {
     const node = state.nodeById.get(nodeId);
     if (!node) return;
@@ -1582,10 +1805,18 @@ function openEditModal({ mode, nodeId = null, defaultParentId = null }) {
       urlInput.value = "";
       urlInput.required = false;
       urlGroup.classList.add("hidden");
+      setEditMetaFieldsVisible(false);
     } else {
       urlInput.value = node.url || "";
       urlInput.required = true;
       urlGroup.classList.remove("hidden");
+      const meta = node._meta || bookmarkMetaStore.get(node.id);
+      setEditMetaFieldsVisible(true);
+      tagsInput.value = (meta.tags || []).join(", ");
+      noteInput.value = meta.note || "";
+      renderTagSuggestionButtons(document.getElementById("edit-tag-suggestions"), (tag) =>
+        appendTagToInput(tagsInput, tag)
+      );
     }
     parentGroup.classList.remove("hidden");
     populateFolderSelect(
@@ -1607,10 +1838,15 @@ async function handleEditFormSubmit(e) {
   const title = document.getElementById("input-edit-title").value.trim();
   const url = document.getElementById("input-edit-url").value.trim();
   const targetParentId = document.getElementById("select-edit-parent").value;
+  const tags = parseTagsInput(document.getElementById("input-edit-tags")?.value || "");
+  const note = (document.getElementById("input-edit-note")?.value || "").trim();
 
   try {
     if (ctx.mode === "create-bm") {
-      await BookmarkService.create({ parentId: targetParentId, title, url });
+      const created = await BookmarkService.create({ parentId: targetParentId, title, url });
+      if (created?.id && (tags.length > 0 || note)) {
+        await bookmarkMetaStore.set(created.id, { tags, note, url: created.url || url });
+      }
       showToast("书签已添加到书签栏");
     } else if (ctx.mode === "create-folder") {
       const created = await BookmarkService.create({ parentId: targetParentId, title });
@@ -1628,6 +1864,13 @@ async function handleEditFormSubmit(e) {
         if (targetParentId && targetParentId !== node.parentId) {
           await BookmarkService.move(ctx.nodeId, { parentId: targetParentId });
         }
+        if (node.url) {
+          await bookmarkMetaStore.set(ctx.nodeId, {
+            tags,
+            note,
+            url: url || node.url
+          });
+        }
         showToast("已保存修改");
       }
     }
@@ -1637,6 +1880,51 @@ async function handleEditFormSubmit(e) {
   } catch (err) {
     showToast(`操作失败：${err.message || err}`);
   }
+}
+
+function openBatchTagModal(ids) {
+  const bookmarkIds = ids.filter((id) => Boolean(state.nodeById.get(id)?.url));
+  if (bookmarkIds.length === 0) {
+    showToast("请先勾选至少一个书签（文件夹不支持本地标签）");
+    return;
+  }
+  state.batchTagTargetIds = bookmarkIds;
+  document.getElementById("modal-batch-tag-title").textContent =
+    `为 ${bookmarkIds.length} 个书签追加标签`;
+  const input = document.getElementById("input-batch-tags");
+  input.value = "";
+  renderTagSuggestionButtons(document.getElementById("batch-tag-suggestions"), (tag) =>
+    appendTagToInput(input, tag)
+  );
+  document.getElementById("modal-batch-tag").classList.remove("hidden");
+  setTimeout(() => input.focus(), 40);
+}
+
+async function handleConfirmBatchTag() {
+  const tags = parseTagsInput(document.getElementById("input-batch-tags").value);
+  if (!tags.length) {
+    showToast("请输入至少一个标签");
+    return;
+  }
+  const ids = state.batchTagTargetIds.filter((id) => Boolean(state.nodeById.get(id)?.url));
+  if (!ids.length) {
+    closeModal("modal-batch-tag");
+    return;
+  }
+  const urlById = new Map();
+  for (const id of ids) {
+    const node = state.nodeById.get(id);
+    if (node?.url) urlById.set(id, node.url);
+  }
+  const changed = await bookmarkMetaStore.addTagsToMany(ids, tags, urlById);
+  closeModal("modal-batch-tag");
+  state.batchTagTargetIds = [];
+  showToast(
+    changed > 0
+      ? `已为 ${changed} 个书签追加标签：${tags.join("、")}`
+      : "所选书签已包含这些标签，无需更新"
+  );
+  await refreshTree();
 }
 
 async function confirmAndDeleteNodes(ids) {
@@ -2065,6 +2353,9 @@ function openContextMenu(x, y, node) {
       await navigator.clipboard.writeText(node.url);
       showToast("已复制书签网址到剪贴板");
     });
+    addItem("编辑本地标签 / 备注...", () =>
+      openEditModal({ mode: "edit", nodeId: node.id })
+    );
     if (node.parentId && (state.searchQuery || state.viewType !== "folder")) {
       addItem("跳转到所在文件夹", () => jumpToFolder(node.parentId));
     }
@@ -2789,31 +3080,37 @@ function bindEvents() {
     renderSearchSuggestDropdown();
   });
 
-  // 右侧双模面板切换与高频分词检索过滤
+  // 右侧三模面板切换与高频分词 / 本地标签检索过滤
   const tabWords = document.getElementById("tab-rail-words");
+  const tabTags = document.getElementById("tab-rail-tags");
   const tabDomains = document.getElementById("tab-rail-domains");
   const panelWords = document.getElementById("rail-panel-words");
+  const panelTags = document.getElementById("rail-panel-tags");
   const panelDomains = document.getElementById("rail-panel-domains");
 
-  tabWords.addEventListener("click", () => {
-    state.railTab = "words";
-    tabWords.classList.add("active");
-    tabDomains.classList.remove("active");
-    panelWords.classList.remove("hidden");
-    panelDomains.classList.add("hidden");
-  });
+  function setRailTab(tab) {
+    state.railTab = tab;
+    tabWords.classList.toggle("active", tab === "words");
+    tabTags.classList.toggle("active", tab === "tags");
+    tabDomains.classList.toggle("active", tab === "domains");
+    panelWords.classList.toggle("hidden", tab !== "words");
+    panelTags.classList.toggle("hidden", tab !== "tags");
+    panelDomains.classList.toggle("hidden", tab !== "domains");
+    if (tab === "tags") renderUserTagsRail();
+  }
 
-  tabDomains.addEventListener("click", () => {
-    state.railTab = "domains";
-    tabDomains.classList.add("active");
-    tabWords.classList.remove("active");
-    panelDomains.classList.remove("hidden");
-    panelWords.classList.add("hidden");
-  });
+  tabWords.addEventListener("click", () => setRailTab("words"));
+  tabTags.addEventListener("click", () => setRailTab("tags"));
+  tabDomains.addEventListener("click", () => setRailTab("domains"));
 
   document.getElementById("input-word-filter").addEventListener("input", (e) => {
     state.wordSearchFilter = e.target.value;
     renderMainItemsAndDomainRail();
+  });
+
+  document.getElementById("input-tag-filter").addEventListener("input", (e) => {
+    state.tagSearchFilter = e.target.value;
+    renderUserTagsRail();
   });
 
   document.getElementById("select-word-scope").addEventListener("change", (e) => {
@@ -2927,6 +3224,21 @@ function bindEvents() {
 
   document.getElementById("btn-batch-move").addEventListener("click", () => {
     openMoveModal(Array.from(state.selectedIds));
+  });
+
+  document.getElementById("btn-batch-tag").addEventListener("click", () => {
+    openBatchTagModal(Array.from(state.selectedIds));
+  });
+
+  document.getElementById("btn-confirm-batch-tag").addEventListener("click", () => {
+    handleConfirmBatchTag();
+  });
+
+  document.getElementById("input-batch-tags").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      handleConfirmBatchTag();
+    }
   });
 
   document.getElementById("btn-batch-domain").addEventListener("click", () => {
@@ -3281,6 +3593,11 @@ async function bootstrap() {
   loadPrefs();
   applyThemeAndLayout();
   bindEvents();
+  try {
+    await bookmarkMetaStore.load();
+  } catch (err) {
+    console.error("Bookmark meta load error:", err);
+  }
   await refreshTree();
 }
 

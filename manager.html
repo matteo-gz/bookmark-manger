@@ -42,7 +42,7 @@
           <input
             type="text"
             id="search-input"
-            placeholder="IndexedDB 检索：支持空格多词组合或点击下方高频分词... (/ 或 Ctrl+K)"
+            placeholder="检索标题/网址/本地标签备注；空格多词组合 (/ 或 Ctrl+K)"
             autocomplete="off"
           />
           <button type="button" id="btn-clear-search" class="search-clear hidden" title="清空搜索">×</button>
@@ -123,6 +123,11 @@
               <span class="nav-label">重复网址检查</span>
               <span class="nav-count" id="count-duplicates">0</span>
             </button>
+            <button type="button" class="nav-item" data-smart="tagged">
+              <span class="nav-icon">🏷️</span>
+              <span class="nav-label">已打标签书签</span>
+              <span class="nav-count" id="count-tagged">0</span>
+            </button>
             <button type="button" class="nav-item" data-smart="semantic-map">
               <span class="nav-icon">🌌</span>
               <span class="nav-label">2D 语义空间星图</span>
@@ -161,6 +166,7 @@
 
           <div class="stage-header-right">
             <div id="active-segment-chips" class="active-chips-row"></div>
+            <div id="active-tag-chips" class="active-chips-row"></div>
             <div id="active-domain-chip" class="active-filter-chip hidden">
               <span id="active-domain-label"></span>
               <button type="button" id="btn-clear-domain" title="清除域名筛选">×</button>
@@ -211,6 +217,7 @@
           </div>
           <div class="batch-actions">
             <button type="button" id="btn-batch-move" class="btn btn-sm btn-secondary">移动到文件夹...</button>
+            <button type="button" id="btn-batch-tag" class="btn btn-sm btn-secondary">批量打标签...</button>
             <button type="button" id="btn-batch-domain" class="btn btn-sm btn-accent">选中项按域名归类</button>
             <button type="button" id="btn-batch-semantic" class="btn btn-sm btn-purple">选中项按语义建组</button>
             <button type="button" id="btn-batch-open" class="btn btn-sm btn-secondary">批量打开网页</button>
@@ -319,6 +326,7 @@
       <aside id="domain-rail" class="sidebar-right">
         <div class="rail-tabs">
           <button type="button" id="tab-rail-words" class="rail-tab active">🔥 高频分词</button>
+          <button type="button" id="tab-rail-tags" class="rail-tab">🏷️ 本地标签</button>
           <button type="button" id="tab-rail-domains" class="rail-tab">🌐 网站域名</button>
         </div>
 
@@ -348,7 +356,22 @@
           <div id="word-cloud-list" class="word-cloud-list"></div>
         </div>
 
-        <!-- 面板 B：网站域名统计透视 -->
+        <!-- 面板 B：本地用户标签（chrome.storage 元数据，不改书签树） -->
+        <div id="rail-panel-tags" class="rail-panel hidden">
+          <div class="rail-controls">
+            <input
+              type="text"
+              id="input-tag-filter"
+              class="rail-search-input"
+              placeholder="搜索本地标签..."
+              autocomplete="off"
+            />
+            <p id="tags-rail-subtitle" class="rail-subtitle">本地标签叠加层 · 不写入 Chrome 书签树</p>
+          </div>
+          <div id="user-tag-cloud-list" class="word-cloud-list"></div>
+        </div>
+
+        <!-- 面板 C：网站域名统计透视 -->
         <div id="rail-panel-domains" class="rail-panel hidden">
           <div class="rail-header">
             <div>
@@ -389,11 +412,58 @@
           <label for="select-edit-parent">所在文件夹</label>
           <select id="select-edit-parent"></select>
         </div>
+        <div id="group-edit-tags" class="form-group hidden">
+          <label for="input-edit-tags">本地标签（逗号分隔，仅本机，不改 Chrome 书签树）</label>
+          <input
+            type="text"
+            id="input-edit-tags"
+            placeholder="例如：工作, 待读, React"
+            autocomplete="off"
+          />
+          <div id="edit-tag-suggestions" class="edit-tag-suggestions"></div>
+        </div>
+        <div id="group-edit-note" class="form-group hidden">
+          <label for="input-edit-note">本地备注</label>
+          <textarea
+            id="input-edit-note"
+            rows="3"
+            placeholder="可选：写下整理线索、使用场景或临时笔记..."
+          ></textarea>
+        </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-close-modal="modal-edit">取消</button>
           <button type="submit" class="btn btn-primary">保存修改</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- 弹窗：批量追加本地标签 -->
+  <div id="modal-batch-tag" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modal-batch-tag-title">批量打标签</h3>
+        <button type="button" class="modal-close" data-close-modal="modal-batch-tag">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          为选中的书签追加本地标签（已有标签会保留）。标签只保存在扩展本地存储，不会修改 Chrome 书签树。
+        </p>
+        <div class="form-group">
+          <label for="input-batch-tags">要追加的标签</label>
+          <input
+            type="text"
+            id="input-batch-tags"
+            placeholder="例如：待整理, 本周"
+            autocomplete="off"
+          />
+        </div>
+        <div id="batch-tag-suggestions" class="edit-tag-suggestions"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="modal-batch-tag">取消</button>
+        <button type="button" id="btn-confirm-batch-tag" class="btn btn-primary">确认追加</button>
+      </div>
     </div>
   </div>
 
