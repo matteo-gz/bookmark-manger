@@ -25,6 +25,11 @@ import { aggregateWordFrequencies } from "./word-segmenter.js";
 import { buildSemanticClusteringPlan } from "./semantic-space.js";
 import { SemanticMapView } from "./semantic-map-view.js";
 import { SemanticSpace3DView } from "./semantic-space-3d-view.js";
+import {
+  OperationHistory,
+  snapshotSubtree,
+  captureMoveOrigins
+} from "./operation-history.js";
 
 const PREFS_KEY = "bm_pro_ui_prefs_v1";
 
@@ -220,15 +225,83 @@ async function syncIndexedDBIndex() {
 
 // ==================== 辅助工具函数 ====================
 
-function showToast(message) {
+/**
+ * @param {string} message
+ * @param {{ undoable?: boolean, durationMs?: number }} [options]
+ */
+function showToast(message, options = {}) {
   const container = document.getElementById("toast-container");
   const el = document.createElement("div");
-  el.className = "toast";
-  el.textContent = message;
+  el.className = options.undoable ? "toast toast-undoable" : "toast";
+
+  const text = document.createElement("span");
+  text.className = "toast-message";
+  text.textContent = message;
+  el.appendChild(text);
+
+  if (options.undoable && OperationHistory.canUndo()) {
+    const peek = OperationHistory.peek();
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "toast-undo-btn";
+    undoBtn.textContent = "撤销";
+    undoBtn.title = peek
+      ? `撤销：${peek.label}（Ctrl/⌘+Z）`
+      : "撤销上一步整理操作（Ctrl/⌘+Z）";
+    undoBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      el.remove();
+      performUndo();
+    });
+    el.appendChild(undoBtn);
+
+    const hint = document.createElement("span");
+    hint.className = "toast-undo-hint";
+    hint.textContent = "Ctrl/⌘+Z";
+    el.appendChild(hint);
+  }
+
   container.appendChild(el);
+  const duration = options.durationMs ?? (options.undoable ? 6500 : 2600);
   setTimeout(() => {
     el.remove();
-  }, 2600);
+  }, duration);
+}
+
+function showUndoableToast(message) {
+  showToast(message, { undoable: true });
+}
+
+async function performUndo() {
+  const peek = OperationHistory.peek();
+  if (!peek) {
+    showToast("没有可撤销的操作");
+    return;
+  }
+  const label = peek.label;
+  const result = await OperationHistory.undo(BookmarkService);
+  if (result.ok) {
+    showToast(`已撤销：${result.label || label}`);
+    await refreshTree();
+  } else {
+    showToast(`撤销失败：${result.error || "未知错误"}`);
+    await refreshTree();
+  }
+}
+
+/**
+ * 记录一批节点移动，便于撤销时按原 parentId/index 还原
+ * @param {string[]} ids
+ * @param {string} label
+ */
+function pushMoveHistory(ids, label) {
+  const moves = captureMoveOrigins(ids, state.nodeById);
+  if (!moves.length) return;
+  OperationHistory.push({
+    type: "move",
+    label,
+    moves
+  });
 }
 
 function escapeHtml(str) {
@@ -1313,12 +1386,14 @@ function bindFolderDropTarget(element, targetFolderId) {
     state.dragIds = [];
     if (!ids.length || !canMoveItemsToFolder(ids, targetFolderId)) return;
 
+    const folder = state.nodeById.get(targetFolderId);
+    const label = `移动 ${ids.length} 项到「${folder?.title || "目标文件夹"}」`;
+    pushMoveHistory(ids, label);
     for (const id of ids) {
       await BookmarkService.move(id, { parentId: targetFolderId });
     }
     state.selectedIds.clear();
-    const folder = state.nodeById.get(targetFolderId);
-    showToast(`已将 ${ids.length} 项移动到「${folder?.title || "目标文件夹"}」`);
+    showUndoableToast(`已将 ${ids.length} 项移动到「${folder?.title || "目标文件夹"}」`);
     await refreshTree();
   });
 }
@@ -1376,11 +1451,12 @@ function bindCardDropBehavior(card, targetNode, canReorder) {
 
     if (zone === "inside") {
       if (!canMoveItemsToFolder(ids, targetNode.id)) return;
+      pushMoveHistory(ids, `移入文件夹「${targetNode.title || "未命名"}」`);
       for (const id of ids) {
         await BookmarkService.move(id, { parentId: targetNode.id });
       }
       state.selectedIds.clear();
-      showToast(`已移入文件夹「${targetNode.title || "未命名"}」`);
+      showUndoableToast(`已移入文件夹「${targetNode.title || "未命名"}」`);
       await refreshTree();
       return;
     }
@@ -1389,8 +1465,10 @@ function bindCardDropBehavior(card, targetNode, canReorder) {
     const parentId = targetNode.parentId;
     if (!canMoveItemsToFolder(ids, parentId)) return;
 
+    pushMoveHistory(ids, "调整书签排序");
     let anchorId = targetNode.id;
     const currentSide = zone; // 'before' | 'after'
+    let didMove = false;
 
     for (const id of ids) {
       const freshTree = await BookmarkService.getTree();
@@ -1409,6 +1487,7 @@ function bindCardDropBehavior(card, targetNode, canReorder) {
 
       if (!isNoOp) {
         await BookmarkService.move(id, { parentId, index: insertBeforeIndex });
+        didMove = true;
       }
 
       if (currentSide === "after") {
@@ -1416,7 +1495,12 @@ function bindCardDropBehavior(card, targetNode, canReorder) {
       }
     }
 
-    showToast("已更新书签栏排序");
+    if (!didMove) {
+      OperationHistory.discardLast("调整书签排序");
+      return;
+    }
+
+    showUndoableToast("已更新书签栏排序");
     await refreshTree();
   });
 }
@@ -1589,6 +1673,14 @@ async function confirmAndDeleteNodes(ids) {
     return true;
   });
 
+  const restores = [];
+  for (const id of topLevelDeleteIds) {
+    const node = state.nodeById.get(id);
+    if (node) {
+      restores.push(snapshotSubtree(node));
+    }
+  }
+
   for (const id of topLevelDeleteIds) {
     const node = state.nodeById.get(id);
     if (node) {
@@ -1597,7 +1689,17 @@ async function confirmAndDeleteNodes(ids) {
     state.selectedIds.delete(id);
   }
 
-  showToast(`已删除 ${topLevelDeleteIds.length} 项`);
+  const deleteLabel =
+    topLevelDeleteIds.length === 1
+      ? `删除「${restores[0]?.title || "该项"}」`
+      : `批量删除 ${topLevelDeleteIds.length} 项`;
+  OperationHistory.push({
+    type: "delete",
+    label: deleteLabel,
+    restores
+  });
+
+  showUndoableToast(`已删除 ${topLevelDeleteIds.length} 项`);
   await refreshTree();
 }
 
@@ -1793,6 +1895,10 @@ async function executeDomainGrouping() {
     }
   }
 
+  const bookmarkIds = selectedGroups.flatMap((g) => g.bookmarks.map((b) => b.id));
+  const moveOrigins = captureMoveOrigins(bookmarkIds, state.nodeById);
+  const createdFolderIds = [];
+
   let movedTotal = 0;
   let createdFolders = 0;
 
@@ -1809,6 +1915,7 @@ async function executeDomainGrouping() {
       destFolderId = created.id;
       existingByName.set(key, destFolderId);
       state.expandedFolders.add(targetParentFolderId);
+      createdFolderIds.push(created.id);
       createdFolders += 1;
     }
 
@@ -1818,10 +1925,19 @@ async function executeDomainGrouping() {
     }
   }
 
+  OperationHistory.push({
+    type: "organize",
+    label: `按域名归类 ${movedTotal} 个书签`,
+    moves: moveOrigins,
+    removes: createdFolderIds
+  });
+
   state.selectedIds.clear();
   savePrefs();
   closeModal("modal-domain-group");
-  showToast(`归类完成：已整理 ${movedTotal} 个书签（新建 ${createdFolders} 个文件夹）`);
+  showUndoableToast(
+    `归类完成：已整理 ${movedTotal} 个书签（新建 ${createdFolders} 个文件夹）`
+  );
   await refreshTree();
 }
 
@@ -2331,21 +2447,33 @@ async function createFolderAndMoveIds(folderTitle, bookmarkIds) {
   const existing = (bar?.children || []).find(
     (c) => !c.url && (c.title || "").trim().toLowerCase() === folderTitle.trim().toLowerCase()
   );
-  const targetFolder =
-    existing ||
-    (await BookmarkService.create({
+  const movableIds = bookmarkIds.filter((id) => state.nodeById.has(id));
+  const moveOrigins = captureMoveOrigins(movableIds, state.nodeById);
+  const createdFolderIds = [];
+
+  let targetFolder = existing;
+  if (!targetFolder) {
+    targetFolder = await BookmarkService.create({
       parentId: state.bookmarksBarId,
       title: folderTitle.trim() || "星图主题组"
-    }));
-
-  for (const id of bookmarkIds) {
-    if (state.nodeById.has(id)) {
-      await BookmarkService.move(id, { parentId: targetFolder.id });
-    }
+    });
+    createdFolderIds.push(targetFolder.id);
   }
+
+  for (const id of movableIds) {
+    await BookmarkService.move(id, { parentId: targetFolder.id });
+  }
+
+  OperationHistory.push({
+    type: "organize",
+    label: `归档 ${movableIds.length} 条至「${targetFolder.title}」`,
+    moves: moveOrigins,
+    removes: createdFolderIds
+  });
+
   state.expandedFolders.add(state.bookmarksBarId);
   savePrefs();
-  showToast(`已将 ${bookmarkIds.length} 条书签归档至「${targetFolder.title}」`);
+  showUndoableToast(`已将 ${movableIds.length} 条书签归档至「${targetFolder.title}」`);
   await refreshTree();
 }
 
@@ -2563,6 +2691,10 @@ async function executeSemanticClustering() {
     }
   }
 
+  const bookmarkIds = selectedGroups.flatMap((g) => g.bookmarks.map((b) => b.id));
+  const moveOrigins = captureMoveOrigins(bookmarkIds, state.nodeById);
+  const createdFolderIds = [];
+
   let movedTotal = 0;
   let createdCount = 0;
 
@@ -2579,6 +2711,7 @@ async function executeSemanticClustering() {
       destFolderId = created.id;
       existingByName.set(key, destFolderId);
       state.expandedFolders.add(targetParentFolderId);
+      createdFolderIds.push(created.id);
       createdCount += 1;
     }
 
@@ -2588,10 +2721,19 @@ async function executeSemanticClustering() {
     }
   }
 
+  OperationHistory.push({
+    type: "organize",
+    label: `按语义建组 ${movedTotal} 个书签`,
+    moves: moveOrigins,
+    removes: createdFolderIds
+  });
+
   state.selectedIds.clear();
   savePrefs();
   closeModal("modal-semantic-cluster");
-  showToast(`语义聚类完成：已整理 ${movedTotal} 个书签至 ${createdCount} 个新主题组`);
+  showUndoableToast(
+    `语义聚类完成：已整理 ${movedTotal} 个书签至 ${createdCount} 个新主题组`
+  );
   await refreshTree();
 }
 
@@ -3010,13 +3152,20 @@ function bindEvents() {
 
   document.getElementById("btn-confirm-move").addEventListener("click", async () => {
     if (!state.selectedMoveTargetId || !state.movingIds.length) return;
-    for (const id of state.movingIds) {
+    const dest = state.nodeById.get(state.selectedMoveTargetId);
+    const movingIds = [...state.movingIds];
+    pushMoveHistory(
+      movingIds,
+      `移动 ${movingIds.length} 项到「${dest?.title || "目标目录"}」`
+    );
+    for (const id of movingIds) {
       await BookmarkService.move(id, { parentId: state.selectedMoveTargetId });
     }
-    const dest = state.nodeById.get(state.selectedMoveTargetId);
     state.selectedIds.clear();
     closeModal("modal-move");
-    showToast(`已将 ${state.movingIds.length} 项移动到「${dest?.title || "目标目录"}」`);
+    showUndoableToast(
+      `已将 ${movingIds.length} 项移动到「${dest?.title || "目标目录"}」`
+    );
     await refreshTree();
   });
 
@@ -3082,11 +3231,19 @@ function bindEvents() {
 
   document.addEventListener("click", hideContextMenu);
 
-  // 全局键盘快捷键（/ 或 Ctrl+K 聚焦搜索框，Esc 关闭弹窗或取消多选）
+  // 全局键盘快捷键（/ 或 Ctrl+K 聚焦搜索框，Ctrl/⌘+Z 撤销整理，Esc 关闭弹窗或取消多选）
   document.addEventListener("keydown", (e) => {
     const activeTag = document.activeElement?.tagName?.toUpperCase();
     const inInput =
       activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT";
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+      if (!inInput) {
+        e.preventDefault();
+        performUndo();
+      }
+      return;
+    }
 
     if ((e.key === "/" && !inInput) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k")) {
       e.preventDefault();
