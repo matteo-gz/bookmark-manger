@@ -76,3 +76,35 @@ chrome-bookmark-manager/
 │   └── backup-utils.js      # JSON / 标准 HTML 书签导出、解析与导入恢复
 └── icons/                   # 16 / 32 / 48 / 128 多尺寸扩展图标
 ```
+
+
+## 本地 LLM · MCP 协议接入
+
+内置零依赖 Node.js MCP Server（`mcp-server/index.mjs`），同时支持 **Streamable HTTP** 与 **stdio** 两种协议，可直接让本地 LLM（Ollama、Open WebUI、Cursor、Claude Desktop、Antigravity 等）读取并整理 Chrome / Edge 实时书签目录结构与标题。
+
+### 1. 启动 Streamable HTTP 模式（推荐给 Ollama / Open WebUI / 本地脚本）
+```bash
+node mcp-server/index.mjs --http --port 18765
+```
+- MCP Endpoint：`http://127.0.0.1:18765/mcp`
+- 健康检查：`http://127.0.0.1:18765/health`
+
+### 2. stdio 模式配置（Claude Desktop / Cursor / Antigravity）
+```json
+{
+  "mcpServers": {
+    "bookmark-manager": {
+      "command": "node",
+      "args": ["<仓库路径>/mcp-server/index.mjs", "--stdio", "--port", "18765"]
+    }
+  }
+}
+```
+> 若 18765 端口已有 `--http` 实例运行，`--stdio` 会自动代理到该实例并共享同一个浏览器扩展连接。
+
+### 3. 提供的 MCP 工具
+- `get_bookmark_tree`：读取当前书签目录树（支持 `folderId`、`maxDepth`、`onlyFolders` 节省上下文）
+- `search_bookmarks`：按关键词或目录检索书签/文件夹
+- `create_folder` / `rename_bookmark` / `move_bookmark`：单项目录与标题调整
+- `apply_reorg_plan`：**批量目录重构与标题整理**（默认 `dryRun: true` 先校验并预览前后差异；确认后传 `dryRun: false` 正式执行，执行前自动保存完整快照）
+- `create_snapshot` / `list_snapshots` / `restore_snapshot`：手动快照、查看快照列表及一键回滚（也可在管理页顶部 **MCP 状态栏** 中直接点击一键回滚）

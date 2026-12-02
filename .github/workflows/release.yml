@@ -28,7 +28,7 @@ jobs:
           VER_TAG="${INPUT_TAG:-${{ github.ref_name }}}"
           mkdir -p dist
           ZIP_NAME="bookmark-manager-${VER_TAG}.zip"
-          zip -r "dist/${ZIP_NAME}" manifest.json background.js manager.html css icons js README.md
+          zip -r "dist/${ZIP_NAME}" manifest.json background.js manager.html css icons js mcp-server README.md
           (cd dist && sha256sum "${ZIP_NAME}" > SHA256SUMS.txt)
           echo "VER_TAG=${VER_TAG}" >> "$GITHUB_ENV"
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"

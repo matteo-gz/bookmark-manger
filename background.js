@@ -1,7 +1,9 @@
 /**
  * 书签栏管家 Pro - Background Service Worker (Manifest V3)
- * 负责打开/聚焦独立全屏管理页，以及注册网页右键快捷菜单
+ * 负责打开/聚焦独立全屏管理页、注册网页右键快捷菜单，以及本地 MCP Bridge 通信
  */
+
+importScripts("js/mcp-bridge.js");
 
 const MANAGER_PATH = "manager.html";
 
