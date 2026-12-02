@@ -1,0 +1,45 @@
+name: Package and Release Bookmark Manager
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Package extension zip and SHA256SUMS
+        shell: bash
+        run: |
+          INPUT_TAG="${{ github.event.inputs.tag }}"
+          VER_TAG="${INPUT_TAG:-${{ github.ref_name }}}"
+          mkdir -p dist
+          ZIP_NAME="bookmark-manager-${VER_TAG}.zip"
+          zip -r "dist/${ZIP_NAME}" manifest.json background.js manager.html css icons js README.md
+          (cd dist && sha256sum "${ZIP_NAME}" > SHA256SUMS.txt)
+          echo "VER_TAG=${VER_TAG}" >> "$GITHUB_ENV"
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${VER_TAG}" >/dev/null 2>&1; then
+            gh release upload "${VER_TAG}" "dist/${ZIP_NAME}" "dist/SHA256SUMS.txt" --clobber
+          else
+            gh release create "${VER_TAG}" "dist/${ZIP_NAME}" "dist/SHA256SUMS.txt" --title "书签栏管家 ${VER_TAG}" --generate-notes
+          fi
