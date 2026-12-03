@@ -36,9 +36,69 @@ const CONFIG = parseArgs(process.argv.slice(2));
 
 const TOOLS = [
   {
+    name: "list_domains",
+    description:
+      "【隐私安全·第一步】按根域名（eTLD+1，例如 www.apple.com -> apple.com）去重汇总公网书签域名。自动过滤内网、本地及用户标记为“私人隐藏”的域名，绝不返回子域名或完整 URL。适合先查询公网了解各网站类型，再调用 save_domain_profiles 补充画像。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        onlyUnprofiled: {
+          type: "boolean",
+          description: "可选：为 true 时仅返回尚未补充过网站画像的域名，适合增量断点续跑。"
+        },
+        includeSampleTitles: {
+          type: "boolean",
+          description: "可选：是否附带少量书签示例标题辅助判断（默认 true）。"
+        },
+        maxSamples: {
+          type: "integer",
+          description: "可选：每个域名最多附带几条示例标题（默认 3，最大 10）。"
+        },
+        limit: {
+          type: "integer",
+          description: "可选：最多返回域名数（默认 200，最大 500）。"
+        }
+      }
+    }
+  },
+  {
+    name: "save_domain_profiles",
+    description:
+      "【隐私安全·第一步】将公网查询到的根域名网站画像（分类、网站类型、简介、标签）保存回扩展本地元数据（不修改 Chrome 原生书签树，默认同步到书签本地标签与备注以便界面展示）。",
+    inputSchema: {
+      type: "object",
+      required: ["profiles"],
+      properties: {
+        syncToBookmarkMeta: {
+          type: "boolean",
+          description: "可选：是否同步写入对应书签的本地标签/备注（默认 true）。"
+        },
+        profiles: {
+          type: "array",
+          description: "域名画像列表。",
+          items: {
+            type: "object",
+            required: ["domain"],
+            properties: {
+              domain: { type: "string", description: "根域名，如 apple.com、github.com、csdn.net。" },
+              category: { type: "string", description: "一级分类，如 开发工具、技术社区、AI服务、新闻资讯、电商购物。" },
+              siteType: { type: "string", description: "网站定位简述，如 代码托管平台、中文技术博客社区。" },
+              summary: { type: "string", description: "一句话网站说明。" },
+              tags: {
+                type: "array",
+                items: { type: "string" },
+                description: "可选标签数组，如 ['开源', '代码托管']。"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
     name: "get_bookmark_tree",
     description:
-      "获取当前 Chrome/Edge 书签目录树。建议先调用此工具了解现有文件夹结构和书签 ID，再规划整理方案。",
+      "获取当前 Chrome/Edge 书签目录树（严格遵循用户的域名隐私策略：私人隐藏域名会被完全过滤；默认仅返回主域 domain，仅在用户授权的子域/域名上才返回 host 或完整 url）。",
     inputSchema: {
       type: "object",
       properties: {
@@ -54,10 +114,6 @@ const TOOLS = [
           type: "boolean",
           description: "可选：为 true 时仅返回文件夹结构，不含具体书签。"
         },
-        includeUrls: {
-          type: "boolean",
-          description: "可选：是否包含书签 URL（默认 true）。"
-        },
         compact: {
           type: "boolean",
           description: "可选：精简字段输出（默认 true）。"
@@ -67,13 +123,14 @@ const TOOLS = [
   },
   {
     name: "search_bookmarks",
-    description: "按关键词检索书签或文件夹，返回 ID、标题、URL、父目录 ID 和完整路径。",
+    description:
+      "按关键词检索书签或文件夹（仅在允许暴露的标题、主域及已授权的 host/url 上匹配，私人隐藏书签彻底不可见不可搜）。",
     inputSchema: {
       type: "object",
       properties: {
         query: {
           type: "string",
-          description: "搜索关键词（匹配标题或 URL，不区分大小写；留空则按范围列出）。"
+          description: "搜索关键词（不区分大小写；留空则按范围列出）。"
         },
         folderId: {
           type: "string",
@@ -92,7 +149,7 @@ const TOOLS = [
   },
   {
     name: "create_folder",
-    description: "在指定父目录下创建一个新的书签文件夹。",
+    description: "在指定父目录下创建一个新的书签文件夹（需用户在扩展 MCP 面板开启写权限）。",
     inputSchema: {
       type: "object",
       required: ["title"],
@@ -105,20 +162,19 @@ const TOOLS = [
   },
   {
     name: "rename_bookmark",
-    description: "重命名单个书签或文件夹（执行前会自动保存一份可回滚快照）。",
+    description: "重命名单个非私人书签或文件夹（不支持修改 URL，需开启写权限，执行前自动快照）。",
     inputSchema: {
       type: "object",
       required: ["id", "title"],
       properties: {
         id: { type: "string", description: "书签或文件夹 ID。" },
-        title: { type: "string", description: "新的标题。" },
-        url: { type: "string", description: "可选：仅对书签有效，同时更新网址。" }
+        title: { type: "string", description: "新的标题。" }
       }
     }
   },
   {
     name: "move_bookmark",
-    description: "移动单个书签或文件夹到目标目录（执行前会自动保存一份可回滚快照）。",
+    description: "移动单个非私人书签或文件夹到目标目录（需开启写权限，执行前自动快照）。",
     inputSchema: {
       type: "object",
       required: ["id", "parentId"],
@@ -132,7 +188,7 @@ const TOOLS = [
   {
     name: "apply_reorg_plan",
     description:
-      "批量执行目录结构重构与标题整理（支持新建多层目录、批量重命名、批量移动）。默认 dryRun=true 仅校验并预览变更差异；确认无误后传 dryRun=false 正式执行，执行前会自动保存完整快照。",
+      "批量执行目录结构重构与标题整理（私人隐藏域名节点会被强制拒绝）。默认 dryRun=true 仅校验并预览变更差异；确认无误且用户已开启写权限后传 dryRun=false 正式执行，执行前会自动保存完整快照。",
     inputSchema: {
       type: "object",
       properties: {
@@ -375,7 +431,7 @@ async function handleJsonRpc(msg) {
           version: SERVER_VERSION
         },
         instructions:
-          "你正在操作用户的 Chrome/Edge 实时书签。调整目录结构和标题前，请先调用 get_bookmark_tree 查看现有结构，优先使用 apply_reorg_plan(dryRun=true) 预览变更，确认后再设 dryRun=false 执行（会自动生成快照支持 restore_snapshot 回滚）。"
+          "本 MCP 遵循四级域名隐私保护：私人隐藏域名与内网地址完全不可见不可操作，公网域名默认仅暴露根域名（如 apple.com）。推荐两步工作流：1) 先调用 list_domains 获取根域名列表，结合公网查询识别网站类型后，调用 save_domain_profiles 回写分类与简介；2) 待用户在管理页完成子域/完整 URL 授权并开启写权限后，再调用 get_bookmark_tree 与 apply_reorg_plan(dryRun=true -> false) 调整目录结构和标题。"
       }
     };
   }

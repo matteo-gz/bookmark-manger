@@ -1,16 +1,20 @@
 /**
  * 书签栏管家 Pro - MCP Local Bridge (Manifest V3 Service Worker)
- * 通过本机 127.0.0.1 长轮询连接本地 MCP Server，执行书签读取、重命名、目录调整与快照回滚。
+ * 通过本机 127.0.0.1 长轮询连接本地 MCP Server，严格按四级域名隐私策略脱敏并执行书签工具。
  */
 
 const MCP_DEFAULT_PORT = 18765;
 const MCP_SETTINGS_KEY = "bm_mcp_bridge_settings_v1";
+const MCP_PRIVACY_KEY = "bm_mcp_privacy_policies_v1";
+const MCP_DOMAIN_PROFILES_KEY = "bm_mcp_domain_profiles_v1";
 const MCP_SNAPSHOTS_KEY = "bm_mcp_snapshots_v1";
+const BOOKMARK_META_STORAGE_KEY = "bm_pro_bookmark_meta_v1";
 const MCP_MAX_SNAPSHOTS = 20;
 const MCP_ALARM_NAME = "bm-mcp-keepalive";
 
 const mcpState = {
   enabled: true,
+  allowWrite: false,
   port: MCP_DEFAULT_PORT,
   connected: false,
   lastConnectedAt: 0,
@@ -19,12 +23,17 @@ const mcpState = {
   abortController: null
 };
 
+function getPrivacyEngine() {
+  return globalThis.BookmarkMcpPrivacy;
+}
+
 async function loadMcpSettings() {
   try {
     const res = await chrome.storage.local.get(MCP_SETTINGS_KEY);
     const saved = res[MCP_SETTINGS_KEY];
     if (saved && typeof saved === "object") {
       if (typeof saved.enabled === "boolean") mcpState.enabled = saved.enabled;
+      if (typeof saved.allowWrite === "boolean") mcpState.allowWrite = saved.allowWrite;
       if (Number.isInteger(saved.port) && saved.port > 1024 && saved.port < 65535) {
         mcpState.port = saved.port;
       }
@@ -34,11 +43,16 @@ async function loadMcpSettings() {
 
 async function saveMcpSettings(partial) {
   if (typeof partial.enabled === "boolean") mcpState.enabled = partial.enabled;
+  if (typeof partial.allowWrite === "boolean") mcpState.allowWrite = partial.allowWrite;
   if (Number.isInteger(partial.port) && partial.port > 1024 && partial.port < 65535) {
     mcpState.port = partial.port;
   }
   await chrome.storage.local.set({
-    [MCP_SETTINGS_KEY]: { enabled: mcpState.enabled, port: mcpState.port }
+    [MCP_SETTINGS_KEY]: {
+      enabled: mcpState.enabled,
+      allowWrite: mcpState.allowWrite,
+      port: mcpState.port
+    }
   });
   if (mcpState.enabled) {
     ensureMcpPolling();
@@ -51,12 +65,129 @@ async function saveMcpSettings(partial) {
 function getMcpPublicStatus() {
   return {
     enabled: mcpState.enabled,
+    allowWrite: mcpState.allowWrite,
     port: mcpState.port,
     connected: mcpState.connected,
     lastConnectedAt: mcpState.lastConnectedAt,
     lastError: mcpState.lastError,
     endpoint: `http://127.0.0.1:${mcpState.port}/mcp`
   };
+}
+
+async function loadPrivacyStore() {
+  try {
+    const res = await chrome.storage.local.get(MCP_PRIVACY_KEY);
+    const saved = res[MCP_PRIVACY_KEY];
+    if (saved && typeof saved === "object") {
+      return {
+        rootPolicies: saved.rootPolicies && typeof saved.rootPolicies === "object" ? saved.rootPolicies : {},
+        hostPolicies: saved.hostPolicies && typeof saved.hostPolicies === "object" ? saved.hostPolicies : {}
+      };
+    }
+  } catch (_) {}
+  return { rootPolicies: {}, hostPolicies: {} };
+}
+
+async function savePrivacyPolicy(scope, target, level) {
+  return await savePrivacyPoliciesBatch([{ scope, target, level }]);
+}
+
+async function savePrivacyPoliciesBatch(changes) {
+  const privacy = getPrivacyEngine();
+  const list = Array.isArray(changes) ? changes : [];
+  if (list.length === 0) return await loadPrivacyStore();
+  const store = await loadPrivacyStore();
+  for (const item of list) {
+    if (!item) continue;
+    const key = String(item.target || "").trim().toLowerCase();
+    if (!key) continue;
+    if (item.scope === "host") {
+      if (!item.level || item.level === "inherit") {
+        delete store.hostPolicies[key];
+      } else {
+        store.hostPolicies[key] = privacy.normalizePolicyLevel(item.level);
+      }
+    } else {
+      if (!item.level || item.level === "root_only") {
+        delete store.rootPolicies[key];
+      } else {
+        store.rootPolicies[key] = privacy.normalizePolicyLevel(item.level);
+      }
+    }
+  }
+  await chrome.storage.local.set({ [MCP_PRIVACY_KEY]: store });
+  return store;
+}
+
+async function loadDomainProfiles() {
+  try {
+    const res = await chrome.storage.local.get(MCP_DOMAIN_PROFILES_KEY);
+    const saved = res[MCP_DOMAIN_PROFILES_KEY];
+    return saved && typeof saved === "object" ? saved : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+async function buildPrivacyOverviewForUi() {
+  const privacy = getPrivacyEngine();
+  const [tree, policyStore, profilesStore] = await Promise.all([
+    chrome.bookmarks.getTree(),
+    loadPrivacyStore(),
+    loadDomainProfiles()
+  ]);
+
+  const byRoot = new Map();
+  let privateCount = 0;
+
+  function walk(node) {
+    if (node.url) {
+      const info = privacy.extractDomainInfo(node.url);
+      if (info.isPrivate) {
+        privateCount++;
+      } else {
+        let entry = byRoot.get(info.rootDomain);
+        if (!entry) {
+          entry = {
+            rootDomain: info.rootDomain,
+            count: 0,
+            policy: policyStore.rootPolicies[info.rootDomain] || "root_only",
+            profile: profilesStore[info.rootDomain] || null,
+            hosts: new Map()
+          };
+          byRoot.set(info.rootDomain, entry);
+        }
+        entry.count++;
+        let hEntry = entry.hosts.get(info.host);
+        if (!hEntry) {
+          hEntry = {
+            host: info.host,
+            count: 0,
+            override: policyStore.hostPolicies[info.host] || "inherit",
+            effective: policyStore.hostPolicies[info.host] || entry.policy
+          };
+          entry.hosts.set(info.host, hEntry);
+        }
+        hEntry.count++;
+      }
+    }
+    if (Array.isArray(node.children)) {
+      for (const c of node.children) walk(c);
+    }
+  }
+  for (const r of tree) walk(r);
+
+  const domains = Array.from(byRoot.values())
+    .sort((a, b) => b.count - a.count || a.rootDomain.localeCompare(b.rootDomain))
+    .map((entry) => ({
+      rootDomain: entry.rootDomain,
+      count: entry.count,
+      policy: entry.policy,
+      profile: entry.profile,
+      hosts: Array.from(entry.hosts.values()).sort((a, b) => b.count - a.count || a.host.localeCompare(b.host))
+    }));
+
+  return { privateCount, domains };
 }
 
 function stopMcpPolling() {
@@ -126,7 +257,7 @@ async function runMcpPollLoop() {
   mcpState.polling = false;
 }
 
-/* ==================== 书签树辅助函数 ==================== */
+/* ==================== 书签树辅助与隐私校验 ==================== */
 
 async function getBookmarksBarNodeId() {
   const tree = await chrome.bookmarks.getTree();
@@ -160,50 +291,260 @@ function buildNodeMaps(treeRoots) {
   return { byId, pathById };
 }
 
-function serializeTreeNode(node, options, depth = 0) {
-  const isFolder = !node.url;
-  const item = {
+function assertWriteAllowed() {
+  if (!mcpState.allowWrite) {
+    throw new Error(
+      "当前处于隐私只读/域名画像模式，未开启书签修改权限。请在扩展管理页的「MCP 状态 → 连接与权限」中勾选“允许 MCP 调整目录与标题”后再执行。"
+    );
+  }
+}
+
+function assertNodeNotBlocked(node, policyStore) {
+  const privacy = getPrivacyEngine();
+  if (node && node.url) {
+    const resolved = privacy.resolveBookmarkPolicy(node.url, policyStore);
+    if (resolved.level === "blocked") {
+      throw new Error(`节点 '${node.id}' 属于私人隐藏域名或内网地址，MCP 无权查看或操作。`);
+    }
+  }
+}
+
+function serializeTreeNodeWithPrivacy(node, options, policyStore, profilesStore, stats, depth = 0) {
+  const privacy = getPrivacyEngine();
+  if (node.url) {
+    const sanitized = privacy.sanitizeBookmarkNode(node, policyStore, profilesStore);
+    if (!sanitized) {
+      stats.hiddenPrivateCount++;
+      return null;
+    }
+    stats.visibleBookmarks++;
+    if (!options.compact && node.parentId != null) {
+      sanitized.parentId = node.parentId;
+    }
+    return sanitized;
+  }
+
+  if (node.id !== "0") stats.folders++;
+  const folderItem = {
     id: node.id,
-    title: node.title || ""
+    title: node.title || "",
+    type: "folder"
   };
-  if (isFolder) {
-    item.type = "folder";
-    if (Array.isArray(node.children)) {
-      if (options.maxDepth != null && depth >= options.maxDepth) {
-        item.childCount = node.children.length;
-      } else {
-        item.children = node.children
-          .filter((c) => (!options.onlyFolders ? true : !c.url))
-          .map((c) => serializeTreeNode(c, options, depth + 1));
-      }
-    }
-  } else {
-    item.type = "bookmark";
-    if (options.includeUrls !== false) {
-      item.url = node.url;
-    }
-  }
   if (!options.compact && node.parentId != null) {
-    item.parentId = node.parentId;
+    folderItem.parentId = node.parentId;
   }
-  return item;
+  if (Array.isArray(node.children)) {
+    if (options.maxDepth != null && depth >= options.maxDepth) {
+      let visibleCount = 0;
+      for (const c of node.children) {
+        if (!c.url) {
+          visibleCount++;
+        } else if (privacy.resolveBookmarkPolicy(c.url, policyStore).level !== "blocked") {
+          visibleCount++;
+        } else {
+          stats.hiddenPrivateCount++;
+        }
+      }
+      folderItem.childCount = visibleCount;
+    } else {
+      const children = [];
+      for (const c of node.children) {
+        if (options.onlyFolders && c.url) continue;
+        const ser = serializeTreeNodeWithPrivacy(c, options, policyStore, profilesStore, stats, depth + 1);
+        if (ser) children.push(ser);
+      }
+      folderItem.children = children;
+    }
+  }
+  return folderItem;
 }
 
 function countTreeStats(treeRoots) {
   let bookmarks = 0;
   let folders = 0;
   function walk(node) {
-    if (node.url) {
-      bookmarks++;
-    } else if (node.id !== "0") {
-      folders++;
-    }
+    if (node.url) bookmarks++;
+    else if (node.id !== "0") folders++;
     if (Array.isArray(node.children)) {
       for (const c of node.children) walk(c);
     }
   }
   for (const r of treeRoots) walk(r);
   return { bookmarks, folders };
+}
+
+/* ==================== 域名画像聚合与回写 ==================== */
+
+async function listDomainsForMcp(args) {
+  const privacy = getPrivacyEngine();
+  const [tree, policyStore, profilesStore] = await Promise.all([
+    chrome.bookmarks.getTree(),
+    loadPrivacyStore(),
+    loadDomainProfiles()
+  ]);
+
+  const includeSampleTitles = args.includeSampleTitles !== false;
+  const maxSamples = Math.min(Math.max(Number(args.maxSamples) || 3, 1), 10);
+  const onlyUnprofiled = Boolean(args.onlyUnprofiled);
+  const limit = Math.min(Math.max(Number(args.limit) || 200, 1), 500);
+
+  const byRoot = new Map();
+  let hiddenCount = 0;
+
+  function walk(node) {
+    if (node.url) {
+      const resolved = privacy.resolveBookmarkPolicy(node.url, policyStore);
+      if (resolved.level === "blocked") {
+        hiddenCount++;
+        return;
+      }
+      const rootDomain = resolved.info.rootDomain;
+      let entry = byRoot.get(rootDomain);
+      if (!entry) {
+        entry = {
+          domain: rootDomain,
+          count: 0,
+          visibility: policyStore.rootPolicies[rootDomain] || "root_only",
+          sampleTitles: [],
+          profile: profilesStore[rootDomain] || null
+        };
+        byRoot.set(rootDomain, entry);
+      }
+      entry.count++;
+      if (includeSampleTitles && entry.sampleTitles.length < maxSamples) {
+        const t = String(node.title || "").trim();
+        if (t && !entry.sampleTitles.includes(t)) {
+          entry.sampleTitles.push(t);
+        }
+      }
+    }
+    if (Array.isArray(node.children)) {
+      for (const c of node.children) walk(c);
+    }
+  }
+  for (const r of tree) walk(r);
+
+  let items = Array.from(byRoot.values()).sort((a, b) => b.count - a.count || a.domain.localeCompare(b.domain));
+  if (onlyUnprofiled) {
+    items = items.filter((d) => !d.profile);
+  }
+  const totalPublicDomains = items.length;
+  items = items.slice(0, limit).map((d) => {
+    const row = {
+      domain: d.domain,
+      count: d.count,
+      visibility: d.visibility,
+      profiled: Boolean(d.profile)
+    };
+    if (includeSampleTitles) row.sampleTitles = d.sampleTitles;
+    if (d.profile) {
+      row.profile = {
+        category: d.profile.category || "",
+        siteType: d.profile.siteType || "",
+        summary: d.profile.summary || "",
+        tags: Array.isArray(d.profile.tags) ? d.profile.tags : []
+      };
+    }
+    return row;
+  });
+
+  return {
+    totalPublicDomains,
+    returnedCount: items.length,
+    hiddenPrivateBookmarks: hiddenCount,
+    domains: items
+  };
+}
+
+async function saveDomainProfilesForMcp(args) {
+  const privacy = getPrivacyEngine();
+  const entries = Array.isArray(args.profiles) ? args.profiles : [];
+  if (entries.length === 0) {
+    throw new Error("profiles 不能为空数组");
+  }
+  const syncToBookmarkMeta = args.syncToBookmarkMeta !== false;
+  const [policyStore, profilesStore, tree] = await Promise.all([
+    loadPrivacyStore(),
+    loadDomainProfiles(),
+    syncToBookmarkMeta ? chrome.bookmarks.getTree() : Promise.resolve([])
+  ]);
+
+  const savedDomains = [];
+  const skippedDomains = [];
+
+  for (const raw of entries) {
+    if (!raw || typeof raw !== "object") continue;
+    const domain = String(raw.domain || "").trim().toLowerCase();
+    if (!domain || !domain.includes(".")) continue;
+    if (policyStore.rootPolicies[domain] === "blocked") {
+      skippedDomains.push({ domain, reason: "blocked" });
+      continue;
+    }
+
+    const tags = Array.isArray(raw.tags)
+      ? raw.tags.map((t) => String(t || "").trim().replace(/^#+/, "")).filter(Boolean).slice(0, 12)
+      : [];
+    const category = String(raw.category || "").trim().slice(0, 60);
+    const siteType = String(raw.siteType || "").trim().slice(0, 60);
+    const summary = String(raw.summary || "").trim().slice(0, 300);
+
+    profilesStore[domain] = {
+      domain,
+      category,
+      siteType,
+      summary,
+      tags,
+      updatedAt: Date.now()
+    };
+    savedDomains.push(domain);
+  }
+
+  await chrome.storage.local.set({ [MCP_DOMAIN_PROFILES_KEY]: profilesStore });
+
+  let syncedBookmarks = 0;
+  if (syncToBookmarkMeta && savedDomains.length > 0) {
+    const savedSet = new Set(savedDomains);
+    const metaRes = await chrome.storage.local.get(BOOKMARK_META_STORAGE_KEY);
+    const metaStore =
+      metaRes[BOOKMARK_META_STORAGE_KEY] && typeof metaRes[BOOKMARK_META_STORAGE_KEY] === "object"
+        ? metaRes[BOOKMARK_META_STORAGE_KEY]
+        : { byId: {} };
+    if (!metaStore.byId || typeof metaStore.byId !== "object") metaStore.byId = {};
+
+    function walkSync(node) {
+      if (node.url) {
+        const resolved = privacy.resolveBookmarkPolicy(node.url, policyStore);
+        if (resolved.level !== "blocked" && savedSet.has(resolved.info.rootDomain)) {
+          const prof = profilesStore[resolved.info.rootDomain];
+          const cur = metaStore.byId[node.id] || { tags: [], note: "" };
+          const tagSet = new Set(Array.isArray(cur.tags) ? cur.tags : []);
+          if (prof.category) tagSet.add(prof.category);
+          for (const t of prof.tags) tagSet.add(t);
+          const mergedTags = Array.from(tagSet).slice(0, 24);
+          const nextNote = cur.note && cur.note.trim() ? cur.note : prof.summary || prof.siteType || "";
+          metaStore.byId[node.id] = {
+            tags: mergedTags,
+            note: nextNote,
+            url: node.url,
+            updatedAt: Date.now()
+          };
+          syncedBookmarks++;
+        }
+      }
+      if (Array.isArray(node.children)) {
+        for (const c of node.children) walkSync(c);
+      }
+    }
+    for (const r of tree) walkSync(r);
+    await chrome.storage.local.set({ [BOOKMARK_META_STORAGE_KEY]: metaStore });
+  }
+
+  return {
+    savedCount: savedDomains.length,
+    savedDomains,
+    skippedDomains,
+    syncedBookmarks
+  };
 }
 
 /* ==================== 快照与回滚 ==================== */
@@ -249,7 +590,10 @@ async function listBookmarkSnapshots() {
   }));
 }
 
-async function restoreBookmarkSnapshot(snapshotId, dryRun = false) {
+async function restoreBookmarkSnapshot(snapshotId, dryRun = false, fromUi = false) {
+  if (!fromUi && !dryRun) {
+    assertWriteAllowed();
+  }
   const stored = await chrome.storage.local.get(MCP_SNAPSHOTS_KEY);
   const list = Array.isArray(stored[MCP_SNAPSHOTS_KEY]) ? stored[MCP_SNAPSHOTS_KEY] : [];
   const snap = snapshotId ? list.find((s) => s.id === snapshotId) : list[0];
@@ -290,7 +634,6 @@ async function restoreBookmarkSnapshot(snapshotId, dryRun = false) {
     };
   }
 
-  // 先确保快照中存在的文件夹都存在（按层级顺序重建已删文件夹）
   const idRemap = new Map();
   async function ensureFolderTree(node) {
     if (node.id !== "0" && node.parentId !== "0" && !node.url) {
@@ -321,7 +664,6 @@ async function restoreBookmarkSnapshot(snapshotId, dryRun = false) {
     await ensureFolderTree(root);
   }
 
-  // 再恢复书签的标题与目录位置
   let restoredCount = 0;
   const errors = [];
   for (const [id, orig] of snapMaps.byId.entries()) {
@@ -356,58 +698,90 @@ async function restoreBookmarkSnapshot(snapshotId, dryRun = false) {
 
 async function dispatchMcpTool(tool, args) {
   switch (tool) {
+    case "list_domains": {
+      return await listDomainsForMcp(args);
+    }
+
+    case "save_domain_profiles": {
+      return await saveDomainProfilesForMcp(args);
+    }
+
     case "get_bookmark_tree": {
       const folderId = args.folderId ? String(args.folderId) : null;
-      const roots = folderId
-        ? await chrome.bookmarks.getSubTree(folderId)
-        : await chrome.bookmarks.getTree();
+      const [roots, policyStore, profilesStore, bookmarksBarId] = await Promise.all([
+        folderId ? chrome.bookmarks.getSubTree(folderId) : chrome.bookmarks.getTree(),
+        loadPrivacyStore(),
+        loadDomainProfiles(),
+        getBookmarksBarNodeId()
+      ]);
       const options = {
         maxDepth: Number.isInteger(args.maxDepth) ? args.maxDepth : null,
-        includeUrls: args.includeUrls !== false,
         onlyFolders: Boolean(args.onlyFolders),
         compact: args.compact !== false
       };
-      const stats = countTreeStats(roots);
-      const bookmarksBarId = await getBookmarksBarNodeId();
+      const stats = { visibleBookmarks: 0, folders: 0, hiddenPrivateCount: 0 };
+      const serialized = roots
+        .map((r) => serializeTreeNodeWithPrivacy(r, options, policyStore, profilesStore, stats, 0))
+        .filter(Boolean);
       return {
         bookmarksBarId,
+        allowWrite: mcpState.allowWrite,
         stats,
-        tree: roots.map((r) => serializeTreeNode(r, options, 0))
+        tree: serialized
       };
     }
 
     case "search_bookmarks": {
+      const privacy = getPrivacyEngine();
       const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
       const folderId = args.folderId ? String(args.folderId) : null;
       const onlyFolders = Boolean(args.onlyFolders);
       const limit = Math.min(Math.max(Number(args.limit) || 100, 1), 500);
-      const roots = folderId
-        ? await chrome.bookmarks.getSubTree(folderId)
-        : await chrome.bookmarks.getTree();
+      const [roots, policyStore, profilesStore] = await Promise.all([
+        folderId ? chrome.bookmarks.getSubTree(folderId) : chrome.bookmarks.getTree(),
+        loadPrivacyStore(),
+        loadDomainProfiles()
+      ]);
       const { byId, pathById } = buildNodeMaps(roots);
       const matches = [];
       for (const [id, node] of byId.entries()) {
         if (id === "0") continue;
         const isFolder = !node.url;
         if (onlyFolders && !isFolder) continue;
-        if (query) {
-          const hay = `${node.title || ""} ${node.url || ""}`.toLowerCase();
-          if (!hay.includes(query)) continue;
+
+        if (isFolder) {
+          if (query && !(node.title || "").toLowerCase().includes(query)) continue;
+          matches.push({
+            id: node.id,
+            type: "folder",
+            title: node.title || "",
+            parentId: node.parentId,
+            path: pathById.get(id) || ""
+          });
+        } else {
+          const sanitized = privacy.sanitizeBookmarkNode(node, policyStore, profilesStore);
+          if (!sanitized) continue; // blocked 节点彻底不可搜
+          if (query) {
+            // 只在允许暴露的字段上搜索，杜绝通过查询反推私有 URL/token
+            const searchable = [sanitized.title, sanitized.domain, sanitized.host || "", sanitized.url || ""]
+              .join(" ")
+              .toLowerCase();
+            if (!searchable.includes(query)) continue;
+          }
+          matches.push({
+            ...sanitized,
+            parentId: node.parentId,
+            path: pathById.get(id) || ""
+          });
         }
-        matches.push({
-          id: node.id,
-          type: isFolder ? "folder" : "bookmark",
-          title: node.title || "",
-          url: node.url || undefined,
-          parentId: node.parentId,
-          path: pathById.get(id) || ""
-        });
+
         if (matches.length >= limit) break;
       }
       return { count: matches.length, items: matches };
     }
 
     case "create_folder": {
+      assertWriteAllowed();
       const title = String(args.title || "").trim();
       if (!title) throw new Error("文件夹标题 title 不能为空");
       const parentId = args.parentId ? String(args.parentId) : await getBookmarksBarNodeId();
@@ -418,32 +792,33 @@ async function dispatchMcpTool(tool, args) {
     }
 
     case "rename_bookmark": {
+      assertWriteAllowed();
       const id = String(args.id || "");
       const title = String(args.title || "").trim();
       if (!id || !title) throw new Error("必须提供 id 和非空 title");
-      const existing = (await chrome.bookmarks.get(id))[0];
+      const [nodes, policyStore] = await Promise.all([chrome.bookmarks.get(id), loadPrivacyStore()]);
+      const existing = nodes[0];
       if (!existing) throw new Error(`未找到节点: ${id}`);
+      assertNodeNotBlocked(existing, policyStore);
       const snap = await createBookmarkSnapshot(`重命名: ${existing.title} -> ${title}`);
-      const changes = { title };
-      if (typeof args.url === "string" && args.url.trim() && existing.url) {
-        changes.url = args.url.trim();
-      }
-      const updated = await chrome.bookmarks.update(id, changes);
+      const updated = await chrome.bookmarks.update(id, { title });
       return {
         snapshotId: snap.snapshotId,
         id: updated.id,
         beforeTitle: existing.title,
-        afterTitle: updated.title,
-        url: updated.url
+        afterTitle: updated.title
       };
     }
 
     case "move_bookmark": {
+      assertWriteAllowed();
       const id = String(args.id || "");
       const parentId = String(args.parentId || "");
       if (!id || !parentId) throw new Error("必须提供 id 和目标 parentId");
-      const existing = (await chrome.bookmarks.get(id))[0];
+      const [nodes, policyStore] = await Promise.all([chrome.bookmarks.get(id), loadPrivacyStore()]);
+      const existing = nodes[0];
       if (!existing) throw new Error(`未找到节点: ${id}`);
+      assertNodeNotBlocked(existing, policyStore);
       const snap = await createBookmarkSnapshot(`移动: ${existing.title}`);
       const dest = { parentId };
       if (Number.isInteger(args.index) && args.index >= 0) dest.index = args.index;
@@ -472,7 +847,8 @@ async function dispatchMcpTool(tool, args) {
     case "restore_snapshot": {
       return await restoreBookmarkSnapshot(
         args.snapshotId ? String(args.snapshotId) : "",
-        Boolean(args.dryRun)
+        Boolean(args.dryRun),
+        false
       );
     }
 
@@ -483,11 +859,17 @@ async function dispatchMcpTool(tool, args) {
 
 async function applyReorgPlan(args) {
   const dryRun = args.dryRun !== false;
+  if (!dryRun) {
+    assertWriteAllowed();
+  }
+  const privacy = getPrivacyEngine();
   const createFolders = Array.isArray(args.createFolders) ? args.createFolders : [];
   const updates = Array.isArray(args.updates) ? args.updates : [];
-  const defaultBarId = await getBookmarksBarNodeId();
-
-  const tree = await chrome.bookmarks.getTree();
+  const [defaultBarId, tree, policyStore] = await Promise.all([
+    getBookmarksBarNodeId(),
+    chrome.bookmarks.getTree(),
+    loadPrivacyStore()
+  ]);
   const { byId, pathById } = buildNodeMaps(tree);
 
   const tempFolders = new Map();
@@ -538,6 +920,11 @@ async function applyReorgPlan(args) {
       validationErrors.push(`updates[${i}]: 不允许修改系统根节点 '${id}'`);
       continue;
     }
+    if (existing.url && privacy.resolveBookmarkPolicy(existing.url, policyStore).level === "blocked") {
+      validationErrors.push(`updates[${i}]: 节点 '${id}' 属于私人隐藏域名，MCP 禁止操作`);
+      continue;
+    }
+
     const nextTitle = typeof u.title === "string" && u.title.trim() ? u.title.trim() : null;
     const targetTempId = u.parentTempId ? String(u.parentTempId) : null;
     const targetParentId = u.parentId ? String(u.parentId) : null;
@@ -575,6 +962,7 @@ async function applyReorgPlan(args) {
   if (dryRun) {
     return {
       dryRun: true,
+      allowWrite: mcpState.allowWrite,
       valid: validationErrors.length === 0,
       validationErrors,
       summary: {
@@ -657,12 +1045,34 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     saveMcpSettings(msg.payload || {}).then((status) => sendResponse(status));
     return true;
   }
+  if (msg.type === "MCP_GET_PRIVACY_OVERVIEW") {
+    buildPrivacyOverviewForUi()
+      .then((overview) => sendResponse({ ok: true, overview }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+  if (msg.type === "MCP_SET_DOMAIN_POLICY") {
+    const p = msg.payload || {};
+    savePrivacyPolicy(p.scope, p.target, p.level)
+      .then(() => buildPrivacyOverviewForUi())
+      .then((overview) => sendResponse({ ok: true, overview }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+  if (msg.type === "MCP_SET_DOMAIN_POLICIES_BATCH") {
+    const changes = Array.isArray(msg.payload?.changes) ? msg.payload.changes : [];
+    savePrivacyPoliciesBatch(changes)
+      .then(() => buildPrivacyOverviewForUi())
+      .then((overview) => sendResponse({ ok: true, overview }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
   if (msg.type === "MCP_LIST_SNAPSHOTS") {
     listBookmarkSnapshots().then((snapshots) => sendResponse({ snapshots }));
     return true;
   }
   if (msg.type === "MCP_RESTORE_SNAPSHOT") {
-    restoreBookmarkSnapshot(msg.snapshotId || "", false)
+    restoreBookmarkSnapshot(msg.snapshotId || "", false, true)
       .then((res) => sendResponse({ ok: true, result: res }))
       .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;

@@ -36,6 +36,7 @@ import {
 } from "./bookmark-meta.js";
 
 const PREFS_KEY = "bm_pro_ui_prefs_v1";
+const MCP_DOMAIN_PROFILES_KEY = "bm_mcp_domain_profiles_v1";
 
 const state = {
   tree: [],
@@ -44,6 +45,7 @@ const state = {
   allFolders: [],
   duplicateUrlSet: new Set(),
   bookmarksBarId: "1",
+  domainProfiles: {}, // rootDomain -> { category, siteType, summary, tags }
 
   // 当前导航视图：'folder' | 'all' | 'recent' | 'duplicates' | 'tagged' | ...
   viewType: "folder",
@@ -53,6 +55,7 @@ const state = {
   searchQuery: "",
   timeFilter: "all",
   typeFilter: "all",
+  categoryFilter: "all",
   domainFilter: "",
   selectedSegments: new Map(), // key -> displayWord (支持点击高频分词精准过滤，可叠加多个)
   selectedTags: new Map(), // key(lower) -> displayTag（本地用户标签筛选，可叠加）
@@ -401,6 +404,7 @@ function isReorderAllowed() {
     state.selectedTags.size === 0 &&
     state.timeFilter === "all" &&
     state.typeFilter === "all" &&
+    state.categoryFilter === "all" &&
     !state.domainFilter &&
     state.sortBy === "index"
   );
@@ -815,10 +819,17 @@ async function renderMainItemsAndDomainRail() {
   const now = Date.now();
   const day = 86400000;
 
-  // 先做时间与节点类型过滤（用于统计右侧域名分布）
+  // 先做时间、节点类型与 LLM 画像分类过滤（用于统计右侧域名分布）
   const preDomainFiltered = baseNodes.filter((node) => {
     if (state.typeFilter === "bookmarks" && !node.url) return false;
     if (state.typeFilter === "folders" && node.url) return false;
+
+    if (state.categoryFilter !== "all") {
+      if (!node.url) return false;
+      const root = (node._domainInfo?.rootDomain || "").toLowerCase();
+      const cat = (state.domainProfiles?.[root]?.category || "").trim() || "未分类";
+      if (cat !== state.categoryFilter) return false;
+    }
 
     if (state.timeFilter !== "all") {
       const added = node.dateAdded || 0;
@@ -1156,7 +1167,21 @@ function renderDomainRail(nodes) {
   }
 
   const sorted = Array.from(counts.values()).sort((a, b) => b.count - a.count);
-  subtitleEl.textContent = `当前范围共 ${bookmarkTotal} 个书签 · ${sorted.length} 个域名`;
+  const profiledDomains = sorted.filter((item) => Boolean(state.domainProfiles?.[item.domain.toLowerCase()])).length;
+  subtitleEl.textContent =
+    profiledDomains > 0
+      ? `当前范围 ${bookmarkTotal} 条 · ${sorted.length} 个域名（已画像 ${profiledDomains}）`
+      : `当前范围共 ${bookmarkTotal} 个书签 · ${sorted.length} 个域名`;
+
+  if (profiledDomains > 0 && bookmarkTotal > 0) {
+    const groupBtn = document.createElement("button");
+    groupBtn.type = "button";
+    groupBtn.className = "btn btn-secondary domain-profile-group-btn";
+    groupBtn.textContent = "✨ 按画像分类一键建组";
+    groupBtn.title = "按 LLM 识别的域名一级分类，将当前视图中的书签自动归类到对应文件夹";
+    groupBtn.addEventListener("click", () => runGroupByDomainCategory(nodes));
+    domainListEl.appendChild(groupBtn);
+  }
 
   if (sorted.length === 0) {
     const empty = document.createElement("div");
@@ -1172,6 +1197,7 @@ function renderDomainRail(nodes) {
   const maxCount = sorted[0].count;
 
   for (const item of sorted) {
+    const profile = state.domainProfiles?.[item.domain.toLowerCase()] || null;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `domain-row ${state.domainFilter === item.domain ? "active" : ""}`;
@@ -1182,7 +1208,9 @@ function renderDomainRail(nodes) {
     const nameSpan = document.createElement("span");
     nameSpan.className = "domain-row-name";
     nameSpan.textContent = item.label;
-    nameSpan.title = `${item.label} (${item.domain})`;
+    nameSpan.title = profile?.summary
+      ? `${item.label} (${item.domain})\n${profile.category ? "[" + profile.category + "] " : ""}${profile.siteType || ""}\n${profile.summary}`
+      : `${item.label} (${item.domain})`;
 
     const countSpan = document.createElement("span");
     countSpan.className = "domain-row-count";
@@ -1197,13 +1225,130 @@ function renderDomainRail(nodes) {
     barFill.style.width = `${Math.max(8, Math.round((item.count / maxCount) * 100))}%`;
     barTrack.appendChild(barFill);
 
-    btn.append(top, barTrack);
+    if (profile && (profile.category || profile.siteType)) {
+      const metaEl = document.createElement("div");
+      metaEl.className = "domain-row-profile";
+      const catText = profile.category ? `[${profile.category}] ` : "";
+      metaEl.textContent = `${catText}${profile.siteType || ""}`.trim();
+      metaEl.title = profile.summary || metaEl.textContent;
+      btn.append(top, metaEl, barTrack);
+    } else {
+      btn.append(top, barTrack);
+    }
     btn.addEventListener("click", () => {
       state.domainFilter = state.domainFilter === item.domain ? "" : item.domain;
       renderMainItemsAndDomainRail();
     });
 
     domainListEl.appendChild(btn);
+  }
+}
+
+async function loadDomainProfilesStore() {
+  if (typeof chrome !== "undefined" && chrome.storage?.local) {
+    try {
+      const res = await chrome.storage.local.get(MCP_DOMAIN_PROFILES_KEY);
+      const raw = res?.[MCP_DOMAIN_PROFILES_KEY];
+      state.domainProfiles = raw && typeof raw === "object" ? raw : {};
+    } catch (_) {
+      state.domainProfiles = {};
+    }
+  }
+  rebuildTopbarCategoryFilter();
+}
+
+function rebuildTopbarCategoryFilter() {
+  const sel = document.getElementById("filter-category");
+  if (!sel) return;
+  const prev = state.categoryFilter || "all";
+  const counts = new Map();
+  let profiledTotal = 0;
+
+  for (const bm of state.allBookmarks) {
+    const root = (bm._domainInfo?.rootDomain || parseDomainInfo(bm.url).rootDomain || "").toLowerCase();
+    const cat = (state.domainProfiles?.[root]?.category || "").trim();
+    if (cat) {
+      profiledTotal++;
+      counts.set(cat, (counts.get(cat) || 0) + 1);
+    }
+  }
+
+  sel.innerHTML = `<option value="all">${profiledTotal > 0 ? `全部画像分类 (${counts.size})` : "全部画像分类"}</option>`;
+  const sorted = Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  for (const [cat, cnt] of sorted) {
+    const opt = document.createElement("option");
+    opt.value = cat;
+    opt.textContent = `${cat} (${cnt})`;
+    sel.appendChild(opt);
+  }
+  if (profiledTotal > 0 && state.allBookmarks.length > profiledTotal) {
+    const opt = document.createElement("option");
+    opt.value = "未分类";
+    opt.textContent = `未分类 (${state.allBookmarks.length - profiledTotal})`;
+    sel.appendChild(opt);
+  }
+  if (prev !== "all" && (counts.has(prev) || prev === "未分类")) {
+    sel.value = prev;
+  } else {
+    state.categoryFilter = "all";
+    sel.value = "all";
+  }
+}
+
+async function runGroupByDomainCategory(nodes) {
+  const candidates = (nodes || []).filter((n) => Boolean(n.url));
+  const groups = new Map();
+  for (const bm of candidates) {
+    const root = (bm._domainInfo?.rootDomain || parseDomainInfo(bm.url).rootDomain || "").toLowerCase();
+    const cat = (state.domainProfiles?.[root]?.category || "").trim();
+    if (!cat) continue;
+    if (!groups.has(cat)) groups.set(cat, []);
+    groups.get(cat).push(bm);
+  }
+  if (groups.size === 0) {
+    showToast("当前范围没有带 LLM 域名画像分类的书签", "info");
+    return;
+  }
+
+  const targetParentId = state.viewType === "folder" && state.currentFolderId ? state.currentFolderId : state.bookmarksBarId;
+  const previewLines = Array.from(groups.entries())
+    .sort((a, b) => b[1].length - a[1].length)
+    .map(([cat, list]) => `• ${cat}（${list.length} 条）`)
+    .join("\n");
+
+  if (!confirm(`将在当前目录按 LLM 域名画像分类创建/复用 ${groups.size} 个文件夹并移动书签：\n\n${previewLines}\n\n确认执行吗？`)) {
+    return;
+  }
+
+  try {
+    const parentNode = state.nodeById.get(targetParentId);
+    const existingFolders = new Map();
+    for (const child of parentNode?.children || []) {
+      if (!child.url && child.title) {
+        existingFolders.set(child.title.trim(), child.id);
+      }
+    }
+
+    let movedCount = 0;
+    for (const [cat, list] of groups.entries()) {
+      let folderId = existingFolders.get(cat);
+      if (!folderId) {
+        const created = await BookmarkService.create({ parentId: targetParentId, title: cat });
+        folderId = created.id;
+        existingFolders.set(cat, folderId);
+      }
+      for (const bm of list) {
+        if (bm.parentId !== folderId) {
+          await BookmarkService.move(bm.id, { parentId: folderId });
+          movedCount++;
+        }
+      }
+    }
+
+    await refreshTree();
+    showToast(`已按画像分类整理 ${movedCount} 条书签到 ${groups.size} 个目录`, "success");
+  } catch (err) {
+    showToast(`按画像分类建组失败：${err?.message || err}`, "error");
   }
 }
 
@@ -3151,6 +3296,14 @@ function bindEvents() {
     renderMainItemsAndDomainRail();
   });
 
+  const filterCategoryEl = document.getElementById("filter-category");
+  if (filterCategoryEl) {
+    filterCategoryEl.addEventListener("change", (e) => {
+      state.categoryFilter = e.target.value;
+      renderMainItemsAndDomainRail();
+    });
+  }
+
   document.getElementById("btn-clear-domain").addEventListener("click", () => {
     state.domainFilter = "";
     renderMainItemsAndDomainRail();
@@ -3618,6 +3771,19 @@ function bindEvents() {
   BookmarkService.subscribeChanges(() => {
     refreshTree();
   });
+
+  // 订阅 MCP 域名画像变更，Agent 写完画像后主界面实时生效
+  if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local") return;
+      if (changes[MCP_DOMAIN_PROFILES_KEY]) {
+        const nextVal = changes[MCP_DOMAIN_PROFILES_KEY].newValue;
+        state.domainProfiles = nextVal && typeof nextVal === "object" ? nextVal : {};
+        rebuildTopbarCategoryFilter();
+        renderMainItemsAndDomainRail();
+      }
+    });
+  }
 }
 
 // 启动应用
@@ -3630,7 +3796,9 @@ async function bootstrap() {
   } catch (err) {
     console.error("Bookmark meta load error:", err);
   }
+  await loadDomainProfilesStore();
   await refreshTree();
+  rebuildTopbarCategoryFilter();
 }
 
 bootstrap();

@@ -2504,3 +2504,373 @@ html[data-theme="dark"] .path-step-pill {
   font-size: 11.5px;
   color: var(--text-muted);
 }
+
+.mcp-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 18px 0;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+}
+
+.mcp-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+
+.mcp-tab.active {
+  color: var(--primary);
+  border-bottom-color: var(--primary);
+}
+
+.mcp-tab-panel {
+  display: none;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mcp-tab-panel.active {
+  display: flex;
+}
+
+.mcp-privacy-toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.mcp-privacy-toolbar input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  color: var(--text-main);
+  font-size: 13px;
+}
+
+.mcp-privacy-toolbar select {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  color: var(--text-main);
+  font-size: 12.5px;
+}
+
+.mcp-domain-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.mcp-domain-card {
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mcp-domain-card.level-blocked {
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.05);
+}
+
+.mcp-domain-card.level-full_url {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.05);
+}
+
+.mcp-domain-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mcp-domain-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mcp-domain-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mcp-expand-btn {
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border-radius: 4px;
+  width: 20px;
+  height: 20px;
+  line-height: 18px;
+  padding: 0;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.mcp-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.mcp-badge.subtle {
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  border: 1px solid var(--border-color);
+}
+
+.mcp-domain-meta {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.mcp-domain-meta.unprofiled {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.mcp-policy-select {
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  color: var(--text-main);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.mcp-policy-select.level-blocked {
+  color: #dc2626;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.mcp-policy-select.level-full_url {
+  color: #059669;
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.mcp-subdomains {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-color);
+}
+
+.mcp-subdomain-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-left: 14px;
+}
+
+.mcp-subdomain-name {
+  font-size: 12px;
+  color: var(--text-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mcp-empty {
+  text-align: center;
+  padding: 20px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.mcp-dialog {
+  width: min(760px, calc(100vw - 32px));
+}
+
+.mcp-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  font-size: 12.5px;
+}
+
+.mcp-batch-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.mcp-batch-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.mcp-batch-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.mcp-batch-btn {
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.mcp-batch-btn.level-blocked:hover {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #dc2626;
+}
+
+.mcp-batch-btn.level-root_only:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-main);
+}
+
+.mcp-batch-btn.level-host_only:hover {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.mcp-batch-btn.level-full_url:hover {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.5);
+  color: #059669;
+}
+
+.mcp-domain-chk {
+  margin-top: 3px;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  cursor: pointer;
+  accent-color: var(--primary);
+}
+
+.mcp-domain-card.is-checked {
+  box-shadow: 0 0 0 1.5px var(--primary);
+}
+
+.mcp-seg-group {
+  display: inline-flex;
+  border: 1px solid var(--border-color);
+  border-radius: 7px;
+  overflow: hidden;
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.mcp-seg-btn {
+  border: none;
+  border-right: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-muted);
+  padding: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s, color 0.12s;
+}
+
+.mcp-seg-btn:last-child {
+  border-right: none;
+}
+
+.mcp-seg-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+
+.mcp-seg-btn.active.seg-blocked {
+  background: #ef4444;
+  color: #ffffff;
+}
+
+.mcp-seg-btn.active.seg-root_only {
+  background: #64748b;
+  color: #ffffff;
+}
+
+.mcp-seg-btn.active.seg-host_only {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.mcp-seg-btn.active.seg-full_url {
+  background: #10b981;
+  color: #ffffff;
+}
+
+.mcp-seg-btn.active.seg-inherit {
+  background: var(--bg-subtle);
+  color: var(--text-main);
+}
+
+/* 右侧域名透视栏：LLM 域名画像展示与一键建组按钮 */
+.domain-row-profile {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 2px;
+  margin-bottom: 4px;
+}
+
+.domain-row.active .domain-row-profile {
+  color: var(--primary);
+}
+
+.domain-profile-group-btn {
+  width: 100%;
+  margin-bottom: 8px;
+  justify-content: center;
+  font-size: 12px;
+  padding: 6px 10px;
+}
