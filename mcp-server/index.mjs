@@ -13,7 +13,7 @@ import crypto from "node:crypto";
 import readline from "node:readline";
 
 const SERVER_NAME = "bookmark-manager-mcp";
-const SERVER_VERSION = "1.1.0";
+const SERVER_VERSION = "1.2.0";
 const PROTOCOL_VERSION = "2025-03-26";
 
 function parseArgs(argv) {
