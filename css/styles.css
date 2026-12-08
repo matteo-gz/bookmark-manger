@@ -1189,21 +1189,27 @@ html[data-theme="dark"] .bm-tag.user-tag {
   display: flex;
   align-items: center;
   gap: 12px;
+  overflow: hidden;
 }
 
 .items-list .bm-title {
   margin-bottom: 0;
-  max-width: 42%;
-  flex-shrink: 0;
+  max-width: 34%;
+  min-width: 120px;
+  flex-shrink: 1;
 }
 
 .items-list .bm-sub {
   flex: 1;
+  min-width: 0;
 }
 
 .items-list .bm-meta-tags {
   margin-top: 0;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow: hidden;
 }
 
 /* 搜索关键词高亮 */
@@ -2873,4 +2879,185 @@ html[data-theme="dark"] .path-step-pill {
   justify-content: center;
   font-size: 12px;
   padding: 6px 10px;
+}
+
+.mcp-seg-btn.active.seg-default {
+  background: #e2e8f0;
+  color: #334155;
+}
+
+html[data-theme="dark"] .mcp-seg-btn.active.seg-default {
+  background: #334155;
+  color: #e2e8f0;
+}
+
+/* 书签行/卡片上的 LLM 画像分类专属胶囊 */
+.bm-tag.profile-cat-tag {
+  cursor: pointer;
+  border: 1px solid rgba(124, 58, 237, 0.35);
+  background: rgba(124, 58, 237, 0.1);
+  color: #6d28d9;
+  font-weight: 600;
+  max-width: 220px;
+}
+
+.bm-tag.profile-cat-tag:hover,
+.bm-tag.profile-cat-tag.active {
+  border-color: #7c3aed;
+  background: #7c3aed;
+  color: #ffffff;
+}
+
+html[data-theme="dark"] .bm-tag.profile-cat-tag {
+  border-color: rgba(167, 139, 250, 0.4);
+  background: rgba(139, 92, 246, 0.16);
+  color: #c4b5fd;
+}
+
+html[data-theme="dark"] .bm-tag.profile-cat-tag:hover,
+html[data-theme="dark"] .bm-tag.profile-cat-tag.active {
+  background: #7c3aed;
+  color: #ffffff;
+}
+
+/* 书签行/卡片上的 MCP 隐私权限列 */
+.bm-privacy-col {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: 6px;
+}
+
+.items-grid .bm-privacy-col {
+  margin-left: 0;
+  margin-top: 8px;
+}
+
+.bm-privacy-seg .mcp-seg-btn {
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+.bm-privacy-seg .mcp-seg-btn.active.seg-default.eff-blocked {
+  background: rgba(239, 68, 68, 0.16);
+  color: #dc2626;
+}
+
+.bm-privacy-seg .mcp-seg-btn.active.seg-default.eff-root_only {
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.bm-privacy-seg .mcp-seg-btn.active.seg-default.eff-host_only {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.bm-privacy-seg .mcp-seg-btn.active.seg-default.eff-full_url {
+  background: rgba(16, 185, 129, 0.16);
+  color: #059669;
+}
+
+.bm-privacy-locked {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  white-space: nowrap;
+}
+
+/* 紧凑权限单胶囊 + 点击浮层 */
+.bm-privacy-pill {
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  transition: filter 0.12s, border-color 0.12s;
+}
+
+.bm-privacy-pill:hover {
+  filter: brightness(0.95);
+}
+
+.bm-privacy-pill.is-inherited.eff-blocked {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #dc2626;
+}
+
+.bm-privacy-pill.is-inherited.eff-root_only {
+  background: var(--bg-subtle);
+  border-color: var(--border-color);
+  color: var(--text-secondary);
+}
+
+.bm-privacy-pill.is-inherited.eff-host_only {
+  background: var(--primary-soft);
+  border-color: rgba(37, 99, 235, 0.35);
+  color: var(--primary);
+}
+
+.bm-privacy-pill.is-inherited.eff-full_url {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.35);
+  color: #059669;
+}
+
+.bm-privacy-pill.is-explicit.eff-blocked {
+  background: #ef4444;
+  border-color: #ef4444;
+  color: #ffffff;
+}
+
+.bm-privacy-pill.is-explicit.eff-root_only {
+  background: #64748b;
+  border-color: #64748b;
+  color: #ffffff;
+}
+
+.bm-privacy-pill.is-explicit.eff-host_only {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.bm-privacy-pill.is-explicit.eff-full_url {
+  background: #10b981;
+  border-color: #10b981;
+  color: #ffffff;
+}
+
+.bm-privacy-popover {
+  z-index: 9999;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
+}
+
+.bm-privacy-popover .mcp-seg-btn {
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+
+.bm-privacy-popover .mcp-seg-btn.active.seg-default.eff-blocked {
+  background: rgba(239, 68, 68, 0.16);
+  color: #dc2626;
+}
+
+.bm-privacy-popover .mcp-seg-btn.active.seg-default.eff-host_only {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.bm-privacy-popover .mcp-seg-btn.active.seg-default.eff-full_url {
+  background: rgba(16, 185, 129, 0.16);
+  color: #059669;
 }

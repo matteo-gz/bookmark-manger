@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "书签栏管家 Pro - 书签可视化管理",
   "short_name": "书签栏管家",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "多列大屏 Chrome 书签栏管理工具：支持目录树拖拽排序、全局模糊搜索筛选、按网站域名智能归类文件夹、JSON/HTML 备份导出与恢复。",
   "icons": {
     "16": "icons/icon16.png",

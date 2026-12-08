@@ -113,14 +113,18 @@
     return PRIVACY_LEVELS.includes(level) ? level : "root_only";
   }
 
-  function resolveBookmarkPolicy(rawUrl, policyStore) {
+  function resolveBookmarkPolicy(rawUrl, policyStore, nodeId) {
     const info = extractDomainInfo(rawUrl);
     if (info.isPrivate) {
       return { level: "blocked", reason: "private_address", info };
     }
+    const bookmarkPolicies = policyStore?.bookmarkPolicies || {};
     const hostPolicies = policyStore?.hostPolicies || {};
     const rootPolicies = policyStore?.rootPolicies || {};
 
+    if (nodeId && bookmarkPolicies[nodeId] && PRIVACY_LEVELS.includes(bookmarkPolicies[nodeId])) {
+      return { level: bookmarkPolicies[nodeId], reason: "bookmark_override", info };
+    }
     if (hostPolicies[info.host] && PRIVACY_LEVELS.includes(hostPolicies[info.host])) {
       return { level: hostPolicies[info.host], reason: "host_override", info };
     }
@@ -131,7 +135,7 @@
   }
 
   function sanitizeBookmarkNode(node, policyStore, profilesStore) {
-    const resolved = resolveBookmarkPolicy(node.url, policyStore);
+    const resolved = resolveBookmarkPolicy(node.url, policyStore, node.id);
     if (resolved.level === "blocked") {
       return null;
     }

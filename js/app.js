@@ -37,6 +37,7 @@ import {
 
 const PREFS_KEY = "bm_pro_ui_prefs_v1";
 const MCP_DOMAIN_PROFILES_KEY = "bm_mcp_domain_profiles_v1";
+const MCP_PRIVACY_KEY = "bm_mcp_privacy_policies_v1";
 
 const state = {
   tree: [],
@@ -46,16 +47,19 @@ const state = {
   duplicateUrlSet: new Set(),
   bookmarksBarId: "1",
   domainProfiles: {}, // rootDomain -> { category, siteType, summary, tags }
+  privacyStore: { rootPolicies: {}, hostPolicies: {}, bookmarkPolicies: {} },
 
   // 当前导航视图：'folder' | 'all' | 'recent' | 'duplicates' | 'tagged' | ...
   viewType: "folder",
   currentFolderId: "1",
+  includeSubfolders: false,
 
   // 搜索与多维筛选
   searchQuery: "",
   timeFilter: "all",
   typeFilter: "all",
   categoryFilter: "all",
+  privacyFilter: "all",
   domainFilter: "",
   selectedSegments: new Map(), // key -> displayWord (支持点击高频分词精准过滤，可叠加多个)
   selectedTags: new Map(), // key(lower) -> displayTag（本地用户标签筛选，可叠加）
@@ -115,6 +119,7 @@ function loadPrefs() {
     if (typeof prefs.railCollapsed === "boolean") state.railCollapsed = prefs.railCollapsed;
     if (typeof prefs.autoRotate3D === "boolean") state.autoRotate3D = prefs.autoRotate3D;
     if (typeof prefs.cosmos3D === "boolean") state.cosmos3D = prefs.cosmos3D;
+    if (typeof prefs.includeSubfolders === "boolean") state.includeSubfolders = prefs.includeSubfolders;
     if (Array.isArray(prefs.expandedFolders) && prefs.expandedFolders.length > 0) {
       state.expandedFolders = new Set(prefs.expandedFolders);
     }
@@ -133,6 +138,7 @@ function savePrefs() {
         railCollapsed: state.railCollapsed,
         autoRotate3D: state.autoRotate3D,
         cosmos3D: state.cosmos3D,
+        includeSubfolders: state.includeSubfolders,
         expandedFolders: Array.from(state.expandedFolders)
       })
     );
@@ -405,6 +411,8 @@ function isReorderAllowed() {
     state.timeFilter === "all" &&
     state.typeFilter === "all" &&
     state.categoryFilter === "all" &&
+    state.privacyFilter === "all" &&
+    !state.includeSubfolders &&
     !state.domainFilter &&
     state.sortBy === "index"
   );
@@ -778,7 +786,19 @@ async function getBaseCandidateNodes(seq) {
   }
 
   const folder = state.nodeById.get(state.currentFolderId);
-  return folder?.children ? [...folder.children] : [];
+  if (!folder) return [];
+  if (state.includeSubfolders) {
+    const collected = [];
+    const walk = (n) => {
+      for (const c of n.children || []) {
+        if (c.url) collected.push(c);
+        else walk(c);
+      }
+    };
+    walk(folder);
+    return collected;
+  }
+  return folder.children ? [...folder.children] : [];
 }
 
 async function renderMainItemsAndDomainRail() {
@@ -829,6 +849,19 @@ async function renderMainItemsAndDomainRail() {
       const root = (node._domainInfo?.rootDomain || "").toLowerCase();
       const cat = (state.domainProfiles?.[root]?.category || "").trim() || "未分类";
       if (cat !== state.categoryFilter) return false;
+    }
+
+    if (state.privacyFilter !== "all") {
+      if (!node.url) return false;
+      const privacy = globalThis.BookmarkMcpPrivacy;
+      if (!privacy) return false;
+      const resolved = privacy.resolveBookmarkPolicy(node.url, state.privacyStore, node.id);
+      if (state.privacyFilter === "exposed" && resolved.level === "blocked") return false;
+      if (state.privacyFilter === "blocked" && resolved.level !== "blocked") return false;
+      if (state.privacyFilter === "root_only" && resolved.level !== "root_only") return false;
+      if (state.privacyFilter === "host_only" && resolved.level !== "host_only") return false;
+      if (state.privacyFilter === "full_url" && resolved.level !== "full_url") return false;
+      if (state.privacyFilter === "explicit" && resolved.reason !== "bookmark_override") return false;
     }
 
     if (state.timeFilter !== "all") {
@@ -1247,14 +1280,152 @@ function renderDomainRail(nodes) {
 async function loadDomainProfilesStore() {
   if (typeof chrome !== "undefined" && chrome.storage?.local) {
     try {
-      const res = await chrome.storage.local.get(MCP_DOMAIN_PROFILES_KEY);
+      const res = await chrome.storage.local.get([MCP_DOMAIN_PROFILES_KEY, MCP_PRIVACY_KEY]);
       const raw = res?.[MCP_DOMAIN_PROFILES_KEY];
       state.domainProfiles = raw && typeof raw === "object" ? raw : {};
+      const priv = res?.[MCP_PRIVACY_KEY];
+      state.privacyStore = {
+        rootPolicies: priv?.rootPolicies && typeof priv.rootPolicies === "object" ? priv.rootPolicies : {},
+        hostPolicies: priv?.hostPolicies && typeof priv.hostPolicies === "object" ? priv.hostPolicies : {},
+        bookmarkPolicies: priv?.bookmarkPolicies && typeof priv.bookmarkPolicies === "object" ? priv.bookmarkPolicies : {}
+      };
     } catch (_) {
       state.domainProfiles = {};
+      state.privacyStore = { rootPolicies: {}, hostPolicies: {}, bookmarkPolicies: {} };
     }
   }
   rebuildTopbarCategoryFilter();
+}
+
+async function setBookmarkPrivacyOverride(bookmarkId, level) {
+  await setBookmarksPrivacyBatch([bookmarkId], level);
+}
+
+async function setBookmarksPrivacyBatch(bookmarkIds, level) {
+  if (!Array.isArray(bookmarkIds) || bookmarkIds.length === 0) return 0;
+  if (typeof chrome === "undefined" || !chrome.storage?.local) return 0;
+  const res = await chrome.storage.local.get(MCP_PRIVACY_KEY);
+  const raw = res?.[MCP_PRIVACY_KEY];
+  const store = {
+    rootPolicies: raw?.rootPolicies && typeof raw.rootPolicies === "object" ? { ...raw.rootPolicies } : {},
+    hostPolicies: raw?.hostPolicies && typeof raw.hostPolicies === "object" ? { ...raw.hostPolicies } : {},
+    bookmarkPolicies: raw?.bookmarkPolicies && typeof raw.bookmarkPolicies === "object" ? { ...raw.bookmarkPolicies } : {}
+  };
+  let count = 0;
+  for (const id of bookmarkIds) {
+    if (!id) continue;
+    if (!level || level === "default") {
+      delete store.bookmarkPolicies[id];
+    } else {
+      store.bookmarkPolicies[id] = level;
+    }
+    count++;
+  }
+  state.privacyStore = store;
+  await chrome.storage.local.set({ [MCP_PRIVACY_KEY]: store });
+  renderItemCards(state.renderedItems);
+  return count;
+}
+
+let openPrivacyMenuEl = null;
+
+function closeOpenPrivacyMenu() {
+  if (openPrivacyMenuEl) {
+    openPrivacyMenuEl.remove();
+    openPrivacyMenuEl = null;
+  }
+}
+
+document.addEventListener("click", closeOpenPrivacyMenu);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeOpenPrivacyMenu();
+});
+
+function createBookmarkPrivacyControl(node) {
+  const privacy = globalThis.BookmarkMcpPrivacy;
+  if (!privacy || !node?.url) return null;
+
+  const resolved = privacy.resolveBookmarkPolicy(node.url, state.privacyStore, node.id);
+  const wrap = document.createElement("div");
+  wrap.className = "bm-privacy-col";
+  wrap.addEventListener("click", (e) => e.stopPropagation());
+
+  if (resolved.reason === "private_address") {
+    const badge = document.createElement("span");
+    badge.className = "bm-privacy-locked";
+    badge.textContent = "内网已屏蔽";
+    badge.title = "内网/本地地址已由系统强制屏蔽，MCP 永远不可见、不可操作";
+    wrap.appendChild(badge);
+    return wrap;
+  }
+
+  const explicit = state.privacyStore?.bookmarkPolicies?.[node.id] || "";
+  const activeKey = explicit || "default";
+  const levelShort = {
+    blocked: "隐藏",
+    root_only: "主域",
+    host_only: "子域",
+    full_url: "全URL"
+  };
+
+  const inheritedResolved = privacy.resolveBookmarkPolicy(node.url, state.privacyStore, null);
+  const inheritedText = levelShort[inheritedResolved.level] || "主域";
+  const effectiveLevel = explicit || inheritedResolved.level;
+  const effectiveText = levelShort[effectiveLevel] || "主域";
+
+  const pill = document.createElement("button");
+  pill.type = "button";
+  pill.className = `bm-privacy-pill ${explicit ? "is-explicit" : "is-inherited"} eff-${effectiveLevel}`;
+  pill.textContent = explicit ? `${effectiveLevel === "blocked" ? "🔒 " : ""}${effectiveText}` : `默认·${inheritedText}`;
+  pill.title = explicit
+    ? `单条锁定：${effectiveText}（点击切换或恢复默认）`
+    : `继承域名规则：${inheritedText}（点击可单条切换权限）`;
+
+  pill.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const alreadyOpen = openPrivacyMenuEl && openPrivacyMenuEl.dataset.bmId === node.id;
+    closeOpenPrivacyMenu();
+    if (alreadyOpen) return;
+
+    const menu = document.createElement("div");
+    menu.className = "bm-privacy-popover mcp-seg-group";
+    menu.dataset.bmId = node.id;
+    menu.addEventListener("click", (ev) => ev.stopPropagation());
+
+    const segs = [
+      { value: "default", label: `默认(${inheritedText})`, effClass: `eff-${inheritedResolved.level}` },
+      { value: "blocked", label: "隐藏" },
+      { value: "root_only", label: "主域" },
+      { value: "host_only", label: "子域" },
+      { value: "full_url", label: "全URL" }
+    ];
+
+    for (const s of segs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isActive = s.value === activeKey;
+      btn.className = `mcp-seg-btn seg-${s.value}${s.effClass ? " " + s.effClass : ""}${isActive ? " active" : ""}`;
+      btn.textContent = s.label;
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        closeOpenPrivacyMenu();
+        if (s.value !== activeKey) {
+          setBookmarkPrivacyOverride(node.id, s.value);
+        }
+      });
+      menu.appendChild(btn);
+    }
+
+    const rect = pill.getBoundingClientRect();
+    menu.style.position = "fixed";
+    menu.style.top = `${Math.min(rect.bottom + 4, window.innerHeight - 40)}px`;
+    menu.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
+    document.body.appendChild(menu);
+    openPrivacyMenuEl = menu;
+  });
+
+  wrap.appendChild(pill);
+  return wrap;
 }
 
 function rebuildTopbarCategoryFilter() {
@@ -1369,7 +1540,9 @@ function renderItemCards(items) {
     return;
   }
 
-  const showPathTag = Boolean(state.searchQuery.trim() || state.viewType !== "folder");
+  const showPathTag = Boolean(
+    state.searchQuery.trim() || state.viewType !== "folder" || state.includeSubfolders
+  );
   const canReorder = isReorderAllowed();
 
   for (const node of items) {
@@ -1477,10 +1650,43 @@ function renderItemCards(items) {
       metaTags.appendChild(dupTag);
     }
 
+    // LLM 域名画像分类胶囊（点击可直接按该画像分类筛选）
+    const rootKey = !isFolder ? (node._domainInfo?.rootDomain || "").toLowerCase() : "";
+    const domainProfile = rootKey ? state.domainProfiles?.[rootKey] || null : null;
+    const profileCategory = (domainProfile?.category || "").trim();
+    if (!isFolder && profileCategory) {
+      const catTag = document.createElement("span");
+      const isActiveCat = state.categoryFilter === profileCategory;
+      catTag.className = `bm-tag profile-cat-tag ${isActiveCat ? "active" : ""}`;
+      const siteType = (domainProfile?.siteType || "").trim();
+      const shortType = siteType && siteType !== profileCategory && siteType.length <= 12 ? ` · ${siteType}` : "";
+      catTag.textContent = `✦ ${profileCategory}${shortType}`;
+      catTag.title = [
+        `画像分类：${profileCategory}`,
+        siteType ? `网站类型：${siteType}` : "",
+        domainProfile?.summary ? `简介：${domainProfile.summary}` : "",
+        "点击按此画像分类筛选"
+      ]
+        .filter(Boolean)
+        .join("\n");
+      catTag.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.categoryFilter = state.categoryFilter === profileCategory ? "all" : profileCategory;
+        const sel = document.getElementById("filter-category");
+        if (sel) sel.value = state.categoryFilter;
+        renderMainItemsAndDomainRail();
+      });
+      metaTags.appendChild(catTag);
+    }
+
     // 本地用户标签（chrome.storage / localStorage 叠加层）
     const userMeta = node._meta || bookmarkMetaStore.get(node.id);
-    if (!isFolder && Array.isArray(userMeta.tags) && userMeta.tags.length > 0) {
-      for (const tag of userMeta.tags.slice(0, 6)) {
+    const displayUserTags =
+      !isFolder && Array.isArray(userMeta.tags)
+        ? userMeta.tags.filter((t) => !profileCategory || t.toLowerCase() !== profileCategory.toLowerCase())
+        : [];
+    if (!isFolder && displayUserTags.length > 0) {
+      for (const tag of displayUserTags.slice(0, 6)) {
         const userTag = document.createElement("span");
         const active = state.selectedTags.has(tag.toLowerCase());
         userTag.className = `bm-tag user-tag ${active ? "active" : ""}`;
@@ -1492,10 +1698,10 @@ function renderItemCards(items) {
         });
         metaTags.appendChild(userTag);
       }
-      if (userMeta.tags.length > 6) {
+      if (displayUserTags.length > 6) {
         const more = document.createElement("span");
         more.className = "bm-tag user-tag";
-        more.textContent = `+${userMeta.tags.length - 6}`;
+        more.textContent = `+${displayUserTags.length - 6}`;
         metaTags.appendChild(more);
       }
     }
@@ -1576,7 +1782,15 @@ function renderItemCards(items) {
       actionsEl.append(editBtn, moveBtn, delBtn);
     }
 
-    card.append(checkbox, iconBox, mainArea, actionsEl);
+    const privacyControl = !isFolder ? createBookmarkPrivacyControl(node) : null;
+    if (privacyControl && state.layout === "grid") {
+      mainArea.appendChild(privacyControl);
+      card.append(checkbox, iconBox, mainArea, actionsEl);
+    } else if (privacyControl) {
+      card.append(checkbox, iconBox, mainArea, privacyControl, actionsEl);
+    } else {
+      card.append(checkbox, iconBox, mainArea, actionsEl);
+    }
 
     // 右键菜单
     card.addEventListener("contextmenu", (e) => {
@@ -3304,6 +3518,14 @@ function bindEvents() {
     });
   }
 
+  const filterPrivacyEl = document.getElementById("filter-privacy");
+  if (filterPrivacyEl) {
+    filterPrivacyEl.addEventListener("change", (e) => {
+      state.privacyFilter = e.target.value;
+      renderMainItemsAndDomainRail();
+    });
+  }
+
   document.getElementById("btn-clear-domain").addEventListener("click", () => {
     state.domainFilter = "";
     renderMainItemsAndDomainRail();
@@ -3767,19 +3989,80 @@ function bindEvents() {
     }
   });
 
+  const batchPrivacyEl = document.getElementById("select-batch-privacy");
+  if (batchPrivacyEl) {
+    batchPrivacyEl.addEventListener("change", async (e) => {
+      const level = e.target.value;
+      e.target.value = "";
+      if (!level) return;
+      const bmIds = [];
+      const seen = new Set();
+      const collect = (node) => {
+        if (!node) return;
+        if (node.url) {
+          if (!seen.has(node.id)) {
+            seen.add(node.id);
+            bmIds.push(node.id);
+          }
+        } else if (Array.isArray(node.children)) {
+          for (const c of node.children) collect(c);
+        }
+      };
+      for (const id of state.selectedIds) {
+        collect(state.nodeById.get(id));
+      }
+      if (bmIds.length === 0) {
+        showToast("选中的项目中没有可设置的网页书签", "info");
+        return;
+      }
+      const labelMap = {
+        blocked: "私人隐藏",
+        root_only: "仅主域",
+        host_only: "公开子域",
+        full_url: "完全公开 URL",
+        default: "继承域名默认"
+      };
+      const updated = await setBookmarksPrivacyBatch(bmIds, level);
+      showToast(`已将 ${updated} 条书签的 MCP 隐私权限设为「${labelMap[level] || level}」`, "success");
+    });
+  }
+
+  const includeSubEl = document.getElementById("checkbox-include-subfolders");
+  if (includeSubEl) {
+    includeSubEl.checked = Boolean(state.includeSubfolders);
+    includeSubEl.addEventListener("change", (e) => {
+      state.includeSubfolders = Boolean(e.target.checked);
+      savePrefs();
+      renderMainItemsAndDomainRail();
+    });
+  }
+
   // 订阅 Chrome 原生书签栏实时变更自动同步
   BookmarkService.subscribeChanges(() => {
     refreshTree();
   });
 
-  // 订阅 MCP 域名画像变更，Agent 写完画像后主界面实时生效
+  // 订阅 MCP 域名画像与隐私策略变更，主界面实时生效
   if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== "local") return;
+      let needRender = false;
       if (changes[MCP_DOMAIN_PROFILES_KEY]) {
         const nextVal = changes[MCP_DOMAIN_PROFILES_KEY].newValue;
         state.domainProfiles = nextVal && typeof nextVal === "object" ? nextVal : {};
         rebuildTopbarCategoryFilter();
+        needRender = true;
+      }
+      if (changes[MCP_PRIVACY_KEY]) {
+        const priv = changes[MCP_PRIVACY_KEY].newValue;
+        state.privacyStore = {
+          rootPolicies: priv?.rootPolicies && typeof priv.rootPolicies === "object" ? priv.rootPolicies : {},
+          hostPolicies: priv?.hostPolicies && typeof priv.hostPolicies === "object" ? priv.hostPolicies : {},
+          bookmarkPolicies: priv?.bookmarkPolicies && typeof priv.bookmarkPolicies === "object" ? priv.bookmarkPolicies : {}
+        };
+        needRender = true;
+      }
+      if (needRender) {
         renderMainItemsAndDomainRail();
       }
     });

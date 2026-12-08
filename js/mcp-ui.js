@@ -28,7 +28,17 @@ const privacySummary = document.getElementById("mcp-privacy-summary");
 const domainList = document.getElementById("mcp-domain-list");
 
 const isExtensionEnv = typeof chrome !== "undefined" && Boolean(chrome.runtime?.sendMessage);
+const hasDirectBookmarkApi =
+  typeof chrome !== "undefined" &&
+  Boolean(chrome.bookmarks?.getTree) &&
+  Boolean(chrome.storage?.local?.get);
 
+const MCP_PRIVACY_KEY = "bm_mcp_privacy_policies_v1";
+const MCP_DOMAIN_PROFILES_KEY = "bm_mcp_domain_profiles_v1";
+const MCP_SETTINGS_KEY = "bm_mcp_bridge_settings_v1";
+const MCP_SNAPSHOTS_KEY = "bm_mcp_snapshots_v1";
+
+let lastRuntimeError = "";
 let cachedOverview = null;
 let currentFilteredDomains = [];
 const expandedRoots = new Set();
@@ -36,8 +46,9 @@ const selectedRoots = new Set();
 let lastCheckedIndex = -1;
 
 const ROOT_SEGMENTS = [
+  { value: "default", label: "默认", title: "默认未确认（MCP 按仅主域安全兜底生效）" },
   { value: "blocked", label: "隐藏", title: "私人隐藏（MCP 不可见/不可改）" },
-  { value: "root_only", label: "主域", title: "仅暴露主域（默认，如 apple.com）" },
+  { value: "root_only", label: "主域", title: "已确认仅暴露主域（如 apple.com）" },
   { value: "host_only", label: "子域", title: "公开子域（不含路径与参数）" },
   { value: "full_url", label: "全URL", title: "完全公开完整 URL" }
 ];
@@ -53,18 +64,122 @@ const HOST_SEGMENTS = [
 function sendRuntime(msg) {
   return new Promise((resolve) => {
     if (!isExtensionEnv) {
+      lastRuntimeError = "not_extension";
       resolve(null);
       return;
     }
     try {
       chrome.runtime.sendMessage(msg, (resp) => {
-        if (chrome.runtime.lastError) resolve(null);
-        else resolve(resp || null);
+        if (chrome.runtime.lastError) {
+          lastRuntimeError = chrome.runtime.lastError.message || "runtime_error";
+          resolve(null);
+        } else {
+          lastRuntimeError = "";
+          resolve(resp || null);
+        }
       });
-    } catch (_) {
+    } catch (err) {
+      lastRuntimeError = err?.message || "runtime_error";
       resolve(null);
     }
   });
+}
+
+async function buildOverviewDirectly() {
+  const privacy = globalThis.BookmarkMcpPrivacy;
+  if (!hasDirectBookmarkApi || !privacy) return null;
+  const [tree, stored] = await Promise.all([
+    chrome.bookmarks.getTree(),
+    chrome.storage.local.get([MCP_PRIVACY_KEY, MCP_DOMAIN_PROFILES_KEY])
+  ]);
+  const policyRaw = stored?.[MCP_PRIVACY_KEY];
+  const policyStore = {
+    rootPolicies: policyRaw?.rootPolicies && typeof policyRaw.rootPolicies === "object" ? policyRaw.rootPolicies : {},
+    hostPolicies: policyRaw?.hostPolicies && typeof policyRaw.hostPolicies === "object" ? policyRaw.hostPolicies : {}
+  };
+  const profilesStore =
+    stored?.[MCP_DOMAIN_PROFILES_KEY] && typeof stored[MCP_DOMAIN_PROFILES_KEY] === "object"
+      ? stored[MCP_DOMAIN_PROFILES_KEY]
+      : {};
+
+  const byRoot = new Map();
+  let privateCount = 0;
+
+  function walk(node) {
+    if (node.url) {
+      const info = privacy.extractDomainInfo(node.url);
+      if (info.isPrivate) {
+        privateCount++;
+      } else {
+        let entry = byRoot.get(info.rootDomain);
+        if (!entry) {
+          const explicitRoot = policyStore.rootPolicies[info.rootDomain] || "";
+          entry = {
+            rootDomain: info.rootDomain,
+            count: 0,
+            policy: explicitRoot || "default",
+            effectivePolicy: explicitRoot || "root_only",
+            profile: profilesStore[info.rootDomain] || null,
+            hosts: new Map()
+          };
+          byRoot.set(info.rootDomain, entry);
+        }
+        entry.count++;
+        let hEntry = entry.hosts.get(info.host);
+        if (!hEntry) {
+          hEntry = {
+            host: info.host,
+            count: 0,
+            override: policyStore.hostPolicies[info.host] || "inherit",
+            effective: policyStore.hostPolicies[info.host] || entry.effectivePolicy
+          };
+          entry.hosts.set(info.host, hEntry);
+        }
+        hEntry.count++;
+      }
+    }
+    if (Array.isArray(node.children)) {
+      for (const c of node.children) walk(c);
+    }
+  }
+  for (const r of tree) walk(r);
+
+  const domains = Array.from(byRoot.values())
+    .sort((a, b) => b.count - a.count || a.rootDomain.localeCompare(b.rootDomain))
+    .map((entry) => ({
+      rootDomain: entry.rootDomain,
+      count: entry.count,
+      policy: entry.policy,
+      profile: entry.profile,
+      hosts: Array.from(entry.hosts.values()).sort((a, b) => b.count - a.count || a.host.localeCompare(b.host))
+    }));
+
+  return { privateCount, domains };
+}
+
+async function savePoliciesDirectly(changes) {
+  const privacy = globalThis.BookmarkMcpPrivacy;
+  if (!hasDirectBookmarkApi || !privacy) return null;
+  const stored = await chrome.storage.local.get(MCP_PRIVACY_KEY);
+  const raw = stored?.[MCP_PRIVACY_KEY];
+  const store = {
+    rootPolicies: raw?.rootPolicies && typeof raw.rootPolicies === "object" ? { ...raw.rootPolicies } : {},
+    hostPolicies: raw?.hostPolicies && typeof raw.hostPolicies === "object" ? { ...raw.hostPolicies } : {},
+    bookmarkPolicies: raw?.bookmarkPolicies && typeof raw.bookmarkPolicies === "object" ? { ...raw.bookmarkPolicies } : {}
+  };
+  for (const item of changes || []) {
+    const key = String(item?.target || "").trim().toLowerCase();
+    if (!key) continue;
+    if (item.scope === "host") {
+      if (!item.level || item.level === "inherit") delete store.hostPolicies[key];
+      else store.hostPolicies[key] = privacy.normalizePolicyLevel(item.level);
+    } else {
+      if (!item.level || item.level === "default") delete store.rootPolicies[key];
+      else store.rootPolicies[key] = privacy.normalizePolicyLevel(item.level);
+    }
+  }
+  await chrome.storage.local.set({ [MCP_PRIVACY_KEY]: store });
+  return await buildOverviewDirectly();
 }
 
 function escapeHtml(str) {
@@ -97,7 +212,27 @@ function applyStatus(status) {
   if (!btnStatus || !txtStatus) return;
   if (!status) {
     btnStatus.classList.remove("connected");
-    txtStatus.textContent = "MCP 仅扩展可用";
+    if (hasDirectBookmarkApi) {
+      txtStatus.textContent = "MCP 后台需重载";
+      renderCodes(Number(inputPort?.value) || 18765);
+      if (liveBanner) {
+        liveBanner.classList.remove("connected");
+        liveBanner.innerHTML = "";
+        const msgSpan = document.createElement("span");
+        msgSpan.textContent = "扩展后台 Service Worker 尚未加载新版 MCP 服务（Edge/Chrome 更新文件后需重载一次扩展）。 ";
+        const reloadBtn = document.createElement("button");
+        reloadBtn.type = "button";
+        reloadBtn.className = "btn btn-primary";
+        reloadBtn.style.marginLeft = "8px";
+        reloadBtn.textContent = "一键重载扩展";
+        reloadBtn.addEventListener("click", () => {
+          if (chrome.runtime?.reload) chrome.runtime.reload();
+        });
+        liveBanner.append(msgSpan, reloadBtn);
+      }
+    } else {
+      txtStatus.textContent = "MCP 仅扩展可用";
+    }
     return;
   }
   btnStatus.classList.toggle("connected", Boolean(status.connected));
@@ -136,14 +271,18 @@ async function refreshStatus() {
 
 async function saveCurrentSettings() {
   const port = Number(inputPort?.value) || 18765;
+  const payload = {
+    enabled: Boolean(toggleEnable?.checked),
+    allowWrite: Boolean(toggleWrite?.checked),
+    port
+  };
   const status = await sendRuntime({
     type: "MCP_UPDATE_SETTINGS",
-    payload: {
-      enabled: Boolean(toggleEnable?.checked),
-      allowWrite: Boolean(toggleWrite?.checked),
-      port
-    }
+    payload
   });
+  if (!status && hasDirectBookmarkApi) {
+    await chrome.storage.local.set({ [MCP_SETTINGS_KEY]: payload });
+  }
   applyStatus(status);
 }
 
@@ -189,13 +328,17 @@ function updateBatchBarState() {
 
 async function refreshDomains() {
   if (!domainList) return;
-  const resp = await sendRuntime({ type: "MCP_GET_PRIVACY_OVERVIEW" });
-  if (!resp || !resp.ok) {
+  if (hasDirectBookmarkApi) {
+    cachedOverview = await buildOverviewDirectly();
+  } else {
+    const resp = await sendRuntime({ type: "MCP_GET_PRIVACY_OVERVIEW" });
+    cachedOverview = resp && resp.ok && resp.overview ? resp.overview : null;
+  }
+  if (!cachedOverview) {
     if (privacySummary) privacySummary.textContent = "无法读取域名列表（仅在 Chrome/Edge 扩展环境下可用）。";
     domainList.innerHTML = "";
     return;
   }
-  cachedOverview = resp.overview;
   rebuildCategoryOptions(cachedOverview.domains || []);
   renderDomainList();
 }
@@ -220,22 +363,21 @@ function buildSegmentedControl(segments, activeValue, onSelect) {
 function renderDomainList() {
   if (!cachedOverview || !domainList) return;
   const q = (domainSearch?.value || "").trim().toLowerCase();
-  const catFilter = domainCategory?.value || "all";
   const filter = domainFilter?.value || "all";
   const all = cachedOverview.domains || [];
 
+  const defaultCount = all.filter((d) => d.policy === "default").length;
   const profiledCount = all.filter((d) => Boolean(d.profile)).length;
   const blockedCount = all.filter((d) => d.policy === "blocked").length;
   const fullUrlCount = all.filter((d) => d.policy === "full_url").length;
 
   if (privacySummary) {
     privacySummary.textContent =
-      `共 ${all.length} 个公网主域（已识别 ${profiledCount}，私人隐藏 ${blockedCount}，完全公开 URL ${fullUrlCount}）· 已自动屏蔽 ${cachedOverview.privateCount || 0} 条内网/本地书签。`;
+      `共 ${all.length} 个公网主域（待确认 ${defaultCount}，已识别 ${profiledCount}，私人隐藏 ${blockedCount}，完全公开 URL ${fullUrlCount}）· 已自动屏蔽 ${cachedOverview.privateCount || 0} 条内网/本地书签。`;
   }
 
-  const filtered = all.filter((d) => {
-    const dCat = (d.profile?.category || "").trim() || "未分类";
-    if (catFilter !== "all" && dCat !== catFilter) return false;
+  const statusMatched = all.filter((d) => {
+    if (filter === "default" && d.policy !== "default") return false;
     if (filter === "unprofiled" && d.profile) return false;
     if (filter === "blocked" && d.policy !== "blocked" && !d.hosts.some((h) => h.override === "blocked")) return false;
     if (filter === "root_only" && d.policy !== "root_only") return false;
@@ -253,6 +395,15 @@ function renderDomainList() {
         .toLowerCase();
       if (!hay.includes(q)) return false;
     }
+    return true;
+  });
+
+  rebuildCategoryOptions(statusMatched);
+  const activeCat = domainCategory?.value || "all";
+
+  const filtered = statusMatched.filter((d) => {
+    const dCat = (d.profile?.category || "").trim() || "未分类";
+    if (activeCat !== "all" && dCat !== activeCat) return false;
     return true;
   });
 
@@ -347,9 +498,16 @@ function renderDomainList() {
     left.appendChild(metaLine);
 
     const segCtrl = buildSegmentedControl(ROOT_SEGMENTS, item.policy, async (nextLevel) => {
+      const change = [{ scope: "root", target: item.rootDomain, level: nextLevel }];
+      const direct = hasDirectBookmarkApi ? await savePoliciesDirectly(change) : null;
+      if (direct) {
+        cachedOverview = direct;
+        renderDomainList();
+        return;
+      }
       const resp = await sendRuntime({
         type: "MCP_SET_DOMAIN_POLICY",
-        payload: { scope: "root", target: item.rootDomain, level: nextLevel }
+        payload: change[0]
       });
       if (resp?.ok) {
         cachedOverview = resp.overview;
@@ -372,9 +530,16 @@ function renderDomainList() {
         hName.className = "mcp-subdomain-name";
         hName.innerHTML = `<code>${escapeHtml(h.host)}</code> <small>(${h.count} 条)</small>`;
         const hSeg = buildSegmentedControl(HOST_SEGMENTS, h.override, async (nextLevel) => {
+          const change = [{ scope: "host", target: h.host, level: nextLevel }];
+          const direct = hasDirectBookmarkApi ? await savePoliciesDirectly(change) : null;
+          if (direct) {
+            cachedOverview = direct;
+            renderDomainList();
+            return;
+          }
           const resp = await sendRuntime({
             type: "MCP_SET_DOMAIN_POLICY",
-            payload: { scope: "host", target: h.host, level: nextLevel }
+            payload: change[0]
           });
           if (resp?.ok) {
             cachedOverview = resp.overview;
@@ -400,8 +565,9 @@ async function applyBatchLevel(level) {
   if (targets.length === 0) return;
 
   const levelNames = {
+    default: "默认（待确认）",
     blocked: "私人隐藏",
-    root_only: "仅主域",
+    root_only: "仅主域（已确认）",
     host_only: "公开子域",
     full_url: "完全公开 URL"
   };
@@ -417,6 +583,14 @@ async function applyBatchLevel(level) {
     target: rootDomain,
     level
   }));
+  const direct = hasDirectBookmarkApi ? await savePoliciesDirectly(changes) : null;
+  if (direct) {
+    cachedOverview = direct;
+    selectedRoots.clear();
+    lastCheckedIndex = -1;
+    renderDomainList();
+    return;
+  }
   const resp = await sendRuntime({
     type: "MCP_SET_DOMAIN_POLICIES_BATCH",
     payload: { changes }
@@ -434,7 +608,19 @@ async function applyBatchLevel(level) {
 async function refreshSnapshots() {
   if (!snapsList) return;
   const resp = await sendRuntime({ type: "MCP_LIST_SNAPSHOTS" });
-  const snapshots = resp?.snapshots || [];
+  let snapshots = resp?.snapshots || null;
+  if (!snapshots && hasDirectBookmarkApi) {
+    const stored = await chrome.storage.local.get(MCP_SNAPSHOTS_KEY);
+    const list = Array.isArray(stored?.[MCP_SNAPSHOTS_KEY]) ? stored[MCP_SNAPSHOTS_KEY] : [];
+    snapshots = list.map((s) => ({
+      snapshotId: s.id,
+      createdAt: s.createdAt,
+      label: s.label,
+      bookmarkCount: s.bookmarkCount,
+      folderCount: s.folderCount
+    }));
+  }
+  snapshots = snapshots || [];
   if (snapshots.length === 0) {
     snapsList.textContent = "暂无快照（LLM 执行修改前会自动保存快照）";
     return;

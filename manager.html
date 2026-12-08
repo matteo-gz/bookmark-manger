@@ -174,6 +174,10 @@
               <input type="checkbox" id="checkbox-select-all" />
               <span>全选</span>
             </label>
+            <label class="select-all-wrap" title="勾选后点击任意文件夹时，递归平铺展示所有子文件夹里的书签">
+              <input type="checkbox" id="checkbox-include-subfolders" />
+              <span>含子目录</span>
+            </label>
             <div id="breadcrumbs" class="breadcrumbs"></div>
           </div>
 
@@ -184,6 +188,16 @@
               <span id="active-domain-label"></span>
               <button type="button" id="btn-clear-domain" title="清除域名筛选">×</button>
             </div>
+
+            <select id="filter-privacy" class="stage-select" title="按 MCP 隐私暴露权限筛选">
+              <option value="all">全部 MCP 权限</option>
+              <option value="exposed">可暴露给 MCP（非隐藏）</option>
+              <option value="blocked">已隐藏 / 内网屏蔽</option>
+              <option value="root_only">仅主域</option>
+              <option value="host_only">公开子域</option>
+              <option value="full_url">完全公开 URL</option>
+              <option value="explicit">已单条锁定</option>
+            </select>
 
             <select id="sort-select" class="stage-select" title="排序方式">
               <option value="index">默认顺序 (原序拖拽 / 搜索相关度)</option>
@@ -231,6 +245,14 @@
           <div class="batch-actions">
             <button type="button" id="btn-batch-move" class="btn btn-sm btn-secondary">移动到文件夹...</button>
             <button type="button" id="btn-batch-tag" class="btn btn-sm btn-secondary">批量打标签...</button>
+            <select id="select-batch-privacy" class="topbar-select" title="批量设置所选书签（含所选文件夹内的书签）的 MCP 隐私权限">
+              <option value="">批量设 MCP 隐私...</option>
+              <option value="blocked">🔒 全部设为：私人隐藏</option>
+              <option value="root_only">全部设为：仅主域</option>
+              <option value="host_only">全部设为：公开子域</option>
+              <option value="full_url">全部设为：完全公开 URL</option>
+              <option value="default">全部恢复：继承域名默认</option>
+            </select>
             <button type="button" id="btn-batch-domain" class="btn btn-sm btn-accent">选中项按域名归类</button>
             <button type="button" id="btn-batch-semantic" class="btn btn-sm btn-purple">选中项按语义建组</button>
             <button type="button" id="btn-batch-open" class="btn btn-sm btn-secondary">批量打开网页</button>
@@ -702,9 +724,10 @@
           </select>
           <select id="mcp-domain-filter">
             <option value="all">全部状态</option>
+            <option value="default">默认（待确认）</option>
             <option value="unprofiled">待识别画像</option>
             <option value="blocked">私人隐藏</option>
-            <option value="root_only">仅主域</option>
+            <option value="root_only">仅主域（已确认）</option>
             <option value="host_only">已公开子域</option>
             <option value="full_url">已公开完整 URL</option>
           </select>
@@ -717,6 +740,7 @@
           </label>
           <div class="mcp-batch-actions">
             <span class="mcp-batch-hint">批量设为：</span>
+            <button type="button" class="mcp-batch-btn level-default" data-mcp-batch="default">恢复默认</button>
             <button type="button" class="mcp-batch-btn level-blocked" data-mcp-batch="blocked">私人隐藏</button>
             <button type="button" class="mcp-batch-btn level-root_only" data-mcp-batch="root_only">仅主域</button>
             <button type="button" class="mcp-batch-btn level-host_only" data-mcp-batch="host_only">公开子域</button>
@@ -781,6 +805,7 @@
   <!-- 全局轻提示容器 -->
   <div id="toast-container" class="toast-container"></div>
 
+  <script src="js/mcp-privacy.js"></script>
   <script type="module" src="js/app.js"></script>
   <script type="module" src="js/mcp-ui.js"></script>
 </body>

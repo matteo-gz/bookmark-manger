@@ -81,11 +81,12 @@ async function loadPrivacyStore() {
     if (saved && typeof saved === "object") {
       return {
         rootPolicies: saved.rootPolicies && typeof saved.rootPolicies === "object" ? saved.rootPolicies : {},
-        hostPolicies: saved.hostPolicies && typeof saved.hostPolicies === "object" ? saved.hostPolicies : {}
+        hostPolicies: saved.hostPolicies && typeof saved.hostPolicies === "object" ? saved.hostPolicies : {},
+        bookmarkPolicies: saved.bookmarkPolicies && typeof saved.bookmarkPolicies === "object" ? saved.bookmarkPolicies : {}
       };
     }
   } catch (_) {}
-  return { rootPolicies: {}, hostPolicies: {} };
+  return { rootPolicies: {}, hostPolicies: {}, bookmarkPolicies: {} };
 }
 
 async function savePrivacyPolicy(scope, target, level) {
@@ -108,7 +109,7 @@ async function savePrivacyPoliciesBatch(changes) {
         store.hostPolicies[key] = privacy.normalizePolicyLevel(item.level);
       }
     } else {
-      if (!item.level || item.level === "root_only") {
+      if (!item.level || item.level === "default") {
         delete store.rootPolicies[key];
       } else {
         store.rootPolicies[key] = privacy.normalizePolicyLevel(item.level);
@@ -148,10 +149,12 @@ async function buildPrivacyOverviewForUi() {
       } else {
         let entry = byRoot.get(info.rootDomain);
         if (!entry) {
+          const explicitRoot = policyStore.rootPolicies[info.rootDomain] || "";
           entry = {
             rootDomain: info.rootDomain,
             count: 0,
-            policy: policyStore.rootPolicies[info.rootDomain] || "root_only",
+            policy: explicitRoot || "default",
+            effectivePolicy: explicitRoot || "root_only",
             profile: profilesStore[info.rootDomain] || null,
             hosts: new Map()
           };
@@ -164,7 +167,7 @@ async function buildPrivacyOverviewForUi() {
             host: info.host,
             count: 0,
             override: policyStore.hostPolicies[info.host] || "inherit",
-            effective: policyStore.hostPolicies[info.host] || entry.policy
+            effective: policyStore.hostPolicies[info.host] || entry.effectivePolicy
           };
           entry.hosts.set(info.host, hEntry);
         }
@@ -302,9 +305,9 @@ function assertWriteAllowed() {
 function assertNodeNotBlocked(node, policyStore) {
   const privacy = getPrivacyEngine();
   if (node && node.url) {
-    const resolved = privacy.resolveBookmarkPolicy(node.url, policyStore);
+    const resolved = privacy.resolveBookmarkPolicy(node.url, policyStore, node.id);
     if (resolved.level === "blocked") {
-      throw new Error(`节点 '${node.id}' 属于私人隐藏域名或内网地址，MCP 无权查看或操作。`);
+      throw new Error(`节点 '${node.id}' 属于私人隐藏书签/域名或内网地址，MCP 无权查看或操作。`);
     }
   }
 }
@@ -339,7 +342,7 @@ function serializeTreeNodeWithPrivacy(node, options, policyStore, profilesStore,
       for (const c of node.children) {
         if (!c.url) {
           visibleCount++;
-        } else if (privacy.resolveBookmarkPolicy(c.url, policyStore).level !== "blocked") {
+        } else if (privacy.resolveBookmarkPolicy(c.url, policyStore, c.id).level !== "blocked") {
           visibleCount++;
         } else {
           stats.hiddenPrivateCount++;
@@ -393,7 +396,7 @@ async function listDomainsForMcp(args) {
 
   function walk(node) {
     if (node.url) {
-      const resolved = privacy.resolveBookmarkPolicy(node.url, policyStore);
+      const resolved = privacy.resolveBookmarkPolicy(node.url, policyStore, node.id);
       if (resolved.level === "blocked") {
         hiddenCount++;
         return;
@@ -920,7 +923,7 @@ async function applyReorgPlan(args) {
       validationErrors.push(`updates[${i}]: 不允许修改系统根节点 '${id}'`);
       continue;
     }
-    if (existing.url && privacy.resolveBookmarkPolicy(existing.url, policyStore).level === "blocked") {
+    if (existing.url && privacy.resolveBookmarkPolicy(existing.url, policyStore, existing.id).level === "blocked") {
       validationErrors.push(`updates[${i}]: 节点 '${id}' 属于私人隐藏域名，MCP 禁止操作`);
       continue;
     }
